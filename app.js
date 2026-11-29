@@ -2105,12 +2105,31 @@
         return { campo: o, d: d };
       });
       corpo.appendChild(cx);
-      return { marca: marca, opcoes: opcoes };
+      return { marca: marca, opcoes: opcoes, certeza: s.certeza };
     });
+    // Botões para marcar vários de uma vez, com a contagem do que está marcado.
+    var barra = el('div', null, 'ia-barra');
+    var conta = el('span', null, 'ia-conta');
+    conta.setAttribute('aria-live', 'polite');
+    function contar() { conta.textContent = linhas.filter(function (l) { return l.marca.checked; }).length + ' de ' + linhas.length + ' marcado(s)'; }
+    [['Marcar todos', function () { return true; }],
+     ['Só certeza alta', function (l) { return l.certeza === 'alta'; }],
+     ['Desmarcar todos', function () { return false; }]].forEach(function (op) {
+      barra.appendChild(botaoPeq(op[0], function () {
+        linhas.forEach(function (l) { l.marca.checked = op[1](l); });
+        contar();
+      }));
+    });
+    barra.appendChild(conta);
+    corpo.addEventListener('change', contar);
+    contar();
+    var tudo = el('div');
+    tudo.appendChild(barra);
+    tudo.appendChild(corpo);
     var r = await UI.janela({
       titulo: sugestoes.length + ' sugestão(ões) da IA',
       intro: 'Ouça antes de marcar. A IA olhou só os nomes e pode errar. Nos grupos marcados, fica o arquivo escolhido; os outros vão para a lixeira e a pasta deles ganha um atalho.' + (recado ? ' ' + recado : ''),
-      corpo: corpo,
+      corpo: tudo,
       aviso: 'Dá para recuperar pela lixeira do Drive por 30 dias. Confirme só se o Toxic Player já lê atalhos.',
       botoes: [{ rotulo: 'Cancelar', valor: false }, { rotulo: 'Trocar os marcados', principal: true, valor: true }],
       esc: false

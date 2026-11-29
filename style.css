@@ -309,6 +309,8 @@ details > summary::-webkit-details-marker { display: none; }
 .ia-botao { width: 100%; margin-top: 12px; }
 .ia-chave { display: block; width: 100%; margin: 8px 0 10px; padding: 10px 12px; font: inherit; color: var(--tx); background: var(--s2); border: 2px solid var(--bd2); border-radius: 10px; }
 .ia-lista { max-height: 50vh; }
+.ia-barra { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.ia-conta { color: var(--mu); font-size: 16px; font-weight: 600; }
 .ia-sug { padding: 14px 0; border-top: 1px solid var(--bd); font-size: 16px; overflow-wrap: anywhere; }
 .ia-sug:first-child { border-top: 0; }
 .ia-marca { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
