@@ -43,6 +43,10 @@ O Deezer só é consultado quando você clica em **Conferir** (em pequenos grupo
 
 O botão **Ferramentas extras** (no topo) abre uma página com o que se usa raramente: músicas repetidas no PC, Top 200 e playlist no YouTube, novidades das listas, passos manuais do Drive, ferramentas de JSON, motor do PC (Toxic Engine) e histórico.
 
+## Organizar com IA
+
+Botão na tela principal, depois do login. Analisa nomes parecidos com **conteúdo diferente** (as cópias idênticas são resolvidas sem IA). A Gemini recebe só nome do arquivo, pasta e tamanho, e apenas **sugere**: nada vem marcado, e só muda o que você marcar. A chave (Google AI Studio) é colada na tela e fica só no navegador; **nunca coloque a chave no código ou no GitHub**. São até 20 grupos por pedido e 5 pedidos por clique; as respostas ficam guardadas para não gastar o limite de novo. A CSP libera `https://generativelanguage.googleapis.com`.
+
 ## Como colocar no GitHub (sem bagunçar as pastas)
 
 1. Descompacte o zip. Abra a pasta descompactada e selecione **tudo que está dentro dela** (Ctrl + A).

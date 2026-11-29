@@ -1657,13 +1657,13 @@
       var alvo = reais[(f.shortcutDetails || {}).targetId];
       var pid = (f.parents || [])[0] || '';
       if (!alvo || !pid) return;
-      itens.push(itemAtalho(f.id, alvo, pid, caminho(pid), Date.parse(f.createdTime || '') || 0));
+      itens.push(itemAtalho(f.id, alvo, pid, caminho(pid), Date.parse(f.createdTime || '') || 0, f.name));
     });
     return itens;
   }
 
-  function itemAtalho(idAtalho, alvo, pid, cam, quando) {
-    return { id: alvo.id, atalho: idAtalho, fn: alvo.fn, pid: pid, p: cam, k: alvo.k, b: alvo.b, t: alvo.t, m: quando, md5: alvo.md5, sha: alvo.sha, site: noSiteCaminho(cam) };
+  function itemAtalho(idAtalho, alvo, pid, cam, quando, nome) {
+    return { id: alvo.id, atalho: idAtalho, nomeAtalho: nome || alvo.fn, fn: alvo.fn, pid: pid, p: cam, k: alvo.k, b: alvo.b, t: alvo.t, m: quando, md5: alvo.md5, sha: alvo.sha, site: noSiteCaminho(cam) };
   }
 
   async function lerDrive() {
@@ -1774,7 +1774,12 @@
   function chaveNaPasta(pasta, m) { return pasta + '\u0001' + oDe(m); }
   function jaNasPastas() {
     var tem = {};
-    (D.itens || []).forEach(function (d) { if (d.site) tem[chaveNaPasta(relDoDrive(d.p), d)] = true; });
+    (D.itens || []).forEach(function (d) {
+      if (!d.site) return;
+      tem[chaveNaPasta(relDoDrive(d.p), d)] = true;
+      if (d.atalho && d.nomeAtalho) tem[chaveNaPasta(relDoDrive(d.p), { k: chaveNome(d.nomeAtalho.replace(/\.[^.]*$/, ''), false) })] = true;
+    });
+    Object.keys(iaLer(IA_TROCADAS)).forEach(function (ch) { tem[ch] = true; });
     return tem;
   }
 
@@ -1811,7 +1816,7 @@
   async function criarAtalho(alvo, pid, cam, nome) {
     var r = await api(API + '?fields=id,parents,shortcutDetails&supportsAllDrives=true', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nome || alvo.fn, mimeType: MIME_ATALHO, parents: [pid], shortcutDetails: { targetId: alvo.id } }) });
     if (!r.id || !r.shortcutDetails || r.shortcutDetails.targetId !== alvo.id || (r.parents || [])[0] !== pid) throw new Error('O Drive não confirmou o atalho.');
-    var item = itemAtalho(r.id, alvo, pid, cam, Date.now());
+    var item = itemAtalho(r.id, alvo, pid, cam, Date.now(), nome);
     D.itens.push(item);
     return item;
   }
@@ -1954,7 +1959,7 @@
       for (var i = 0; i < lugares.length; i++) {
         var l = lugares[i];
         var jaTem = l.pid === manter.pid || D.itens.some(function (d) { return d.atalho && d.id === manter.id && d.pid === l.pid; });
-        if (!jaTem) novos.push(await criarAtalho(manter, l.pid, l.p));
+        if (!jaTem) novos.push(await criarAtalho(manter, l.pid, l.p, l.nomeAtalho || l.fn));
       }
       await paraLixeira(copia.id);
     } catch (e) {
@@ -2030,6 +2035,177 @@
     }
     desenhar();
     return falhas === 0;
+  }
+
+  // ---------- Organizar com IA (a Gemini sugere; só muda o que a pessoa marcar) ----------
+
+  var IA_CHAVE = 'gm_gemini_chave';
+  var IA_CACHE = 'gm_ia_respostas';
+  var IA_TROCADAS = 'gm_ia_trocadas'; // versões trocadas por outra: não subir de novo do PC
+  var IA_POR_PEDIDO = 20;
+  var IA_MAX_PEDIDOS = 5;
+
+  function iaLer(nome) { try { return JSON.parse(localStorage.getItem(nome)) || {}; } catch (e) { return {}; } }
+  function iaGuardar(nome, v) { try { localStorage.setItem(nome, JSON.stringify(v)); } catch (e) { /* sem espaço: segue sem guardar */ } }
+  function iaChave() { try { return localStorage.getItem(IA_CHAVE) || ''; } catch (e) { return ''; } }
+
+  // Janela de começo: explica o que vai, pede a chave. Devolve a chave ou '' (cancelou).
+  async function iaComecar(nPerguntar, nGuardados) {
+    var corpo = el('div');
+    corpo.appendChild(el('p', nPerguntar + ' grupo(s) de nomes parecidos para perguntar agora' + (nGuardados ? ' e ' + nGuardados + ' já respondido(s) antes (não gastam o limite)' : '') + '.'));
+    corpo.appendChild(el('p', 'A Gemini recebe só o nome do arquivo, o nome da pasta e o tamanho. As músicas não são enviadas. No plano grátis, o Google pode usar esses dados para melhorar os produtos dele.', 'nota'));
+    var rot = el('label', iaChave() ? 'Chave da Gemini (já guardada; deixe em branco para usar a mesma)' : 'Cole aqui a sua chave da Gemini (criada no Google AI Studio)');
+    var campo = el('input', null, 'ia-chave');
+    campo.type = 'password';
+    campo.autocomplete = 'off';
+    rot.appendChild(campo);
+    corpo.appendChild(rot);
+    corpo.appendChild(el('p', 'A chave fica guardada só neste navegador. Não use em computador de outra pessoa.', 'nota'));
+    var botoes = [{ rotulo: 'Cancelar', valor: '' }];
+    if (iaChave()) botoes.push({ rotulo: 'Esquecer a chave', valor: 'esquecer' });
+    botoes.push({ rotulo: 'Analisar', principal: true, valor: 'ok' });
+    var r = await UI.janela({ titulo: 'Organizar com IA', corpo: corpo, botoes: botoes, esc: '' });
+    if (r === 'esquecer') { try { localStorage.removeItem(IA_CHAVE); } catch (e) { /* ok */ } aviso('Chave apagada deste navegador.'); return ''; }
+    if (r !== 'ok') return '';
+    var chave = campo.value.trim() || iaChave();
+    if (!chave) { aviso('Falta a chave da Gemini.'); return ''; }
+    if (campo.value.trim()) { try { localStorage.setItem(IA_CHAVE, chave); } catch (e) { /* vale só desta vez */ } }
+    return chave;
+  }
+
+  // Tela de aprovação. Nada vem marcado. Devolve [{ manter, sair: [...] }] só do que foi marcado.
+  async function iaRevisar(sugestoes, recado) {
+    var corpo = el('div', null, 'janela-lista ia-lista');
+    var linhas = sugestoes.map(function (s, n) {
+      var cx = el('div', null, 'ia-sug');
+      var topo = el('label', null, 'ia-marca');
+      var marca = el('input');
+      marca.type = 'checkbox';
+      topo.appendChild(marca);
+      topo.appendChild(el('b', 'Trocar este grupo'));
+      topo.appendChild(pilula('certeza ' + (s.certeza === 'media' ? 'média' : s.certeza), s.certeza === 'alta' ? 'ok' : 'am'));
+      cx.appendChild(topo);
+      if (s.motivo) cx.appendChild(el('p', 'Motivo da IA: ' + s.motivo, 'nota'));
+      var opcoes = s.itens.map(function (d) {
+        var linha = el('div', null, 'ia-op');
+        var l = el('label');
+        var o = el('input');
+        o.type = 'radio';
+        o.name = 'ia' + n;
+        o.checked = d.id === s.manter;
+        l.appendChild(o);
+        l.appendChild(el('span', ' Ficar com: ' + d.p + '/' + d.fn + ' (' + (d.t / 1048576).toFixed(1) + ' MB) '));
+        linha.appendChild(l);
+        var a = el('a', 'ouvir no Drive');
+        a.href = 'https://drive.google.com/file/d/' + encodeURIComponent(d.id) + '/view';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        linha.appendChild(a);
+        cx.appendChild(linha);
+        return { campo: o, d: d };
+      });
+      corpo.appendChild(cx);
+      return { marca: marca, opcoes: opcoes };
+    });
+    var r = await UI.janela({
+      titulo: sugestoes.length + ' sugestão(ões) da IA',
+      intro: 'Ouça antes de marcar. A IA olhou só os nomes e pode errar. Nos grupos marcados, fica o arquivo escolhido; os outros vão para a lixeira e a pasta deles ganha um atalho.' + (recado ? ' ' + recado : ''),
+      corpo: corpo,
+      aviso: 'Dá para recuperar pela lixeira do Drive por 30 dias. Confirme só se o Toxic Player já lê atalhos.',
+      botoes: [{ rotulo: 'Cancelar', valor: false }, { rotulo: 'Trocar os marcados', principal: true, valor: true }],
+      esc: false
+    });
+    if (!r) return [];
+    return linhas.filter(function (l) { return l.marca.checked; }).map(function (l) {
+      var fica = l.opcoes.filter(function (o) { return o.campo.checked; })[0].d;
+      return { manter: fica, sair: l.opcoes.map(function (o) { return o.d; }).filter(function (d) { return d !== fica; }) };
+    });
+  }
+
+  async function organizarComIA() {
+    if (D.ocupado || D.tudo || DZ.ocupado) return;
+    if (!D.token) { aviso('Clique em "Entrar com o Google" primeiro.'); return; }
+    if (!(await lerDrive())) return;
+    D.ocupado = true;
+    desenhar();
+    try {
+      var c = IA.candidatos(D.itens);
+      var identicas = planoLixeira().length;
+      var dica = identicas ? ' Ainda há cópias idênticas: limpe pelo passo 3 dos passos manuais (não gasta a IA).' : '';
+      if (!c.grupos.length) { D.msg = 'Não achei nomes parecidos com conteúdo diferente para a IA analisar.' + dica; return; }
+      var cache = iaLer(IA_CACHE);
+      var novos = c.grupos.filter(function (g) { return !cache[g.assinatura]; });
+      var agora = novos.slice(0, IA_POR_PEDIDO * IA_MAX_PEDIDOS);
+      var erro = '';
+      if (agora.length) {
+        var chave = await iaComecar(agora.length, c.grupos.length - novos.length);
+        if (!chave) { D.msg = 'Análise cancelada. Nada foi mudado.'; return; }
+        for (var i = 0; i < agora.length; i += IA_POR_PEDIDO) {
+          var lote = agora.slice(i, i + IA_POR_PEDIDO);
+          D.msg = 'A IA está analisando ' + (i + 1) + ' a ' + (i + lote.length) + ' de ' + agora.length + '...';
+          desenhar();
+          try {
+            var resp = IA.lerResposta(await IA.perguntar(chave, IA.montarPedido(lote)), lote);
+            Object.keys(resp).forEach(function (n) { cache[lote[n].assinatura] = resp[n]; });
+            iaGuardar(IA_CACHE, cache);
+          } catch (e) {
+            erro = /Gemini/.test(e.message) ? e.message : 'Não consegui usar a resposta da IA (internet ou resposta fora do formato).';
+            break;
+          }
+        }
+      }
+      var sugestoes = [];
+      c.grupos.forEach(function (g) {
+        (cache[g.assinatura] || []).forEach(function (s) {
+          var itens = g.itens.filter(function (d) { return s.ids.indexOf(d.id) >= 0; });
+          if (itens.length > 1) sugestoes.push({ itens: itens, manter: s.manter, certeza: s.certeza, motivo: s.motivo });
+        });
+      });
+      var faltam = c.grupos.filter(function (g) { return !cache[g.assinatura]; }).length;
+      var recado = erro + (faltam ? ' Faltam ' + faltam + ' grupo(s): clique de novo depois para continuar.' : '') + (c.grandes ? ' ' + c.grandes + ' grupo(s) com mais de 12 arquivos ficaram de fora.' : '') + dica;
+      if (!sugestoes.length) { D.msg = (erro ? '' : 'A IA não achou músicas repetidas nos grupos analisados. ') + recado; return; }
+      D.msg = 'Confira as sugestões da IA.';
+      desenhar();
+      var escolhas = await iaRevisar(sugestoes, recado);
+      if (!escolhas.length) { D.msg = 'Nada foi marcado, então nada foi mudado. As respostas ficaram guardadas. ' + recado; return; }
+      var certas = 0;
+      var falhas = 0;
+      var trocadas = iaLer(IA_TROCADAS);
+      try {
+        for (var e1 = 0; e1 < escolhas.length; e1++) {
+          for (var x = 0; x < escolhas[e1].sair.length; x++) {
+            var copia = escolhas[e1].sair[x];
+            var manter = escolhas[e1].manter;
+            D.msg = 'Trocando por atalho: ' + copia.fn + ' (não feche esta página)';
+            desenhar();
+            try {
+              if (!(await aindaIgual(manter)) || !(await aindaIgual(copia))) { falhas++; continue; }
+              await trocarPorAtalho(copia, manter);
+              trocadas[chaveNaPasta(relDoDrive(copia.p), copia)] = true;
+              iaGuardar(IA_TROCADAS, trocadas);
+              certas++;
+            } catch (e2) {
+              if (!D.token) throw e2;
+              falhas++;
+            }
+          }
+        }
+      } finally {
+        reconstruir();
+      }
+      var texto = 'Troquei ' + certas + ' arquivo(s), conforme o que você marcou.' + (falhas ? ' ' + falhas + ' não deu certo (o Drive pode não deixar o site mexer em arquivos colocados por fora dele).' : '');
+      if (certas) {
+        D.ocupado = false;
+        await enviarParaDrive();
+        texto += ' ' + D.msg;
+      }
+      D.msg = texto + ' ' + recado;
+    } catch (e) {
+      D.msg = 'Parou: ' + e.message;
+    } finally {
+      D.ocupado = false;
+      desenhar(true);
+    }
   }
 
   // Um botão só: lê o Drive, sobe o que falta (se você escolheu a pasta do PC), limpa repetidas e atualiza as playlists.
@@ -2549,6 +2725,8 @@
       topoCache.nSite = D.itens ? D.itens.filter(function (d) { return d.site; }).length : null;
       topoCache.nPl = D.itens ? infoPastas().lista.filter(function (x) { return !x.oculta && !x.cantor; }).length : 0;
     }
+    $('botaoIA').hidden = !D.token;
+    $('botaoIA').disabled = rodando;
     UI.painel({
       google: !!D.token,
       rodando: rodando,
@@ -2690,6 +2868,7 @@
   UI.acaoEntrar = entrar;
   UI.aoMudar = desenharTopo;
   $('botaoPrincipal').onclick = acaoPrincipal;
+  $('botaoIA').onclick = organizarComIA;
   $('botaoAntes').onclick = function () { if (!ocupadoAgora() && estado.antes) estado.antes.usar(); };
   $('botaoPasta').onclick = function () { if (!ocupadoAgora()) escolherPasta(); };
   $('botaoExtras').onclick = function () { location.hash = 'extras'; };

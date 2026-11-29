@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' https://accounts.google.com/gsi/style; script-src 'self' https://accounts.google.com/gsi/client https://api.deezer.com; connect-src https://www.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src data:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' https://accounts.google.com/gsi/style; script-src 'self' https://accounts.google.com/gsi/client https://api.deezer.com; connect-src https://www.googleapis.com https://generativelanguage.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src data:;">
 <title>Gerenciador de Músicas</title>
-<link rel="stylesheet" href="style.css?v=20261129a">
+<link rel="stylesheet" href="style.css?v=20261129b">
 </head>
 <body>
 
@@ -36,6 +36,7 @@
       </div>
       <button id="botaoPrincipal" class="btn-p grande" type="button"></button>
       <p id="painelDica" class="painel-dica"></p>
+      <button id="botaoIA" class="btn-s ia-botao" type="button" hidden>Organizar com IA</button>
       <div id="pcLinha" class="pc-linha">
         <span id="pcTexto" class="pc-texto"></span>
         <button id="botaoAntes" class="btn-s peq" type="button" hidden></button>
@@ -73,6 +74,7 @@
 <script src="ui.js?v=20261129a"></script>
 <script src="data/charts.js?v=20261118d"></script>
 <script src="youtube.js?v=20261118d"></script>
-<script src="app.js?v=20261129a"></script>
+<script src="ia.js?v=20261129b"></script>
+<script src="app.js?v=20261129b"></script>
 </body>
 </html>
