@@ -727,6 +727,7 @@
   // Lê o arquivo de playlists que já está no Drive e guarda só quais músicas estavam em cada pasta.
   async function lerAnterior() {
     D.anterior = [];
+    D.anteriorFalhou = false;
     try {
       var pastasT = await listarDrive("name='Toxic Playlists' and mimeType='application/vnd.google-apps.folder' and trashed=false", 'id');
       for (var i = 0; i < pastasT.length; i++) {
@@ -748,7 +749,8 @@
       }
     } catch (e) {
       if (!D.token) throw e; // o login venceu: avisa
-      D.anterior = []; // sem o arquivo antigo o site continua; só não lembra das playlists que dividem músicas
+      D.anterior = [];
+      D.anteriorFalhou = true; // o site continua, mas NÃO grava por cima do arquivo antigo
     }
   }
 
@@ -775,7 +777,7 @@
       mapa[p].ch[hk(m)] = 1;
     });
     var noSite = null;
-    if (D.itens) { noSite = {}; D.itens.forEach(function (d) { if (d.site) noSite[oDe(d)] = 1; }); }
+    if (D.itens) noSite = jaNasPastas();
     var lista = ordem.map(function (p) {
       var x = mapa[p];
       x.ms.sort(function (a, b) { var na = nomeDoArquivo(a.c).toLowerCase(), nb = nomeDoArquivo(b.c).toLowerCase(); return na < nb ? -1 : (na > nb ? 1 : 0); });
@@ -791,7 +793,7 @@
       x.oculta = !!cfg.oculta;
       x.mostrado = cfg.nome || x.nome;
       x.cantor = ehPastaDeCantor(p);
-      x.semDrive = noSite ? x.ms.filter(function (m) { return !m.dr && !m.carry && !noSite[oDe(m)]; }).length : 0;
+      x.semDrive = noSite ? x.ms.filter(function (m) { return !m.dr && !m.carry && !noSite[chaveNaPasta(p, m)]; }).length : 0;
       return x;
     });
     var sumiram = reg.base ? Object.keys(reg.base.pastas).filter(function (p) { return !mapa[p]; }) : [];
@@ -1567,6 +1569,7 @@
   // ---------- Google Drive: entrar com a conta e ler o Drive ----------
 
   var API = 'https://www.googleapis.com/drive/v3/files';
+  var MIME_ATALHO = 'application/vnd.google-apps.shortcut';
 
   var promessaGoogle = null;
   function carregarGoogle() {
@@ -1631,6 +1634,38 @@
     return out;
   }
 
+  function noSiteCaminho(cam) { return cam === PASTA_RAIZ || cam.indexOf(PASTA_RAIZ + '/') === 0; }
+
+  // Transforma a lista do Drive em músicas. Um ATALHO vira uma entrada na pasta dele, mas com o id do arquivo
+  // de verdade (campo "atalho" = id do próprio atalho). Atalho sem música de verdade por trás é ignorado.
+  function itensDoDrive(arqs, caminho) {
+    var itens = [];
+    var reais = {};
+    arqs.forEach(function (f) {
+      if (f.mimeType === MIME_ATALHO) return;
+      var i = f.name.lastIndexOf('.');
+      if (i < 0 || EXT.indexOf(f.name.slice(i + 1).toLowerCase()) < 0) return;
+      var s = f.name.slice(0, i);
+      var pid = (f.parents || [])[0] || '';
+      var cam = caminho(pid);
+      var d = { id: f.id, fn: f.name, pid: pid, p: cam, k: chaveNome(s, false), b: chaveNome(s, true), t: Number(f.size || 0), m: Date.parse(f.createdTime || '') || 0, md5: f.md5Checksum || '', sha: f.sha256Checksum || '', site: noSiteCaminho(cam) };
+      reais[f.id] = d;
+      itens.push(d);
+    });
+    arqs.forEach(function (f) {
+      if (f.mimeType !== MIME_ATALHO) return;
+      var alvo = reais[(f.shortcutDetails || {}).targetId];
+      var pid = (f.parents || [])[0] || '';
+      if (!alvo || !pid) return;
+      itens.push(itemAtalho(f.id, alvo, pid, caminho(pid), Date.parse(f.createdTime || '') || 0));
+    });
+    return itens;
+  }
+
+  function itemAtalho(idAtalho, alvo, pid, cam, quando) {
+    return { id: alvo.id, atalho: idAtalho, fn: alvo.fn, pid: pid, p: cam, k: alvo.k, b: alvo.b, t: alvo.t, m: quando, md5: alvo.md5, sha: alvo.sha, site: noSiteCaminho(cam) };
+  }
+
   async function lerDrive() {
     if (D.ocupado) return false;
     D.ocupado = true;
@@ -1651,15 +1686,8 @@
         camCache[i0] = partes.join('/');
         return camCache[i0];
       }
-      var arqs = await listarDrive("(mimeType contains 'audio/' or mimeType='application/octet-stream') and trashed=false", 'id,name,size,parents,createdTime');
-      var itens = [];
-      arqs.forEach(function (f) {
-        var i = f.name.lastIndexOf('.');
-        if (i < 0 || EXT.indexOf(f.name.slice(i + 1).toLowerCase()) < 0) return;
-        var s = f.name.slice(0, i);
-        var cam = caminho((f.parents || [])[0]);
-        itens.push({ id: f.id, fn: f.name, p: cam, k: chaveNome(s, false), b: chaveNome(s, true), t: Number(f.size || 0), m: Date.parse(f.createdTime || '') || 0, site: cam === PASTA_RAIZ || cam.indexOf(PASTA_RAIZ + '/') === 0 });
-      });
+      var arqs = await listarDrive("(mimeType contains 'audio/' or mimeType='application/octet-stream' or mimeType='application/vnd.google-apps.shortcut') and trashed=false", 'id,name,mimeType,size,parents,createdTime,md5Checksum,sha256Checksum,shortcutDetails');
+      var itens = itensDoDrive(arqs, caminho);
       D.itens = itens;
       await lerAnterior();
       reg.zerado = false;
@@ -1704,6 +1732,7 @@
     if (D.ocupado) return;
     if (!D.itens) { aviso('Leia o Drive primeiro (botão "Atualizar tudo").'); return; }
     if (!estado.lib.length) { aviso('Não achei músicas na pasta "' + PASTA_RAIZ + '" do Drive, então não mexi no arquivo de playlists.'); return; }
+    if (D.anteriorFalhou) { D.msg = 'Não gravei o arquivo de playlists: não consegui ler o antigo, e gravar por cima poderia perder músicas. Clique em "Ler o Drive de novo".'; desenhar(); return; }
     D.ocupado = true;
     try {
       D.msg = 'Enviando o JSON para o Drive...';
@@ -1741,51 +1770,54 @@
   function chaveOrdem(k) { return (k || '').split(' ').filter(Boolean).sort().join(' '); }
   function oDe(x) { if (x.o === undefined) x.o = chaveOrdem(x.k); return x.o; }
 
-  // Nome de cantor para comparar: sem acento, sem símbolos e sem "e", "x", "and" ("Henrique e Juliano" = "Henrique & Juliano").
-  function nomeDeCantor(s) {
-    return limpar(s, true).split(' ').filter(function (w) { return w && w !== 'e' && w !== 'x' && w !== 'and'; }).join(' ');
+  // O que já está em cada pasta da pasta do site (arquivo de verdade ou atalho).
+  function chaveNaPasta(pasta, m) { return pasta + '\u0001' + oDe(m); }
+  function jaNasPastas() {
+    var tem = {};
+    (D.itens || []).forEach(function (d) { if (d.site) tem[chaveNaPasta(relDoDrive(d.p), d)] = true; });
+    return tem;
   }
 
-  // A música está numa pasta com o nome do cantor? (ex.: "Artistas/Linkin Park/...")
-  function naPastaDoCantor(m) {
-    var p = pastaDoArquivo(m.c);
-    var pk = nomeDeCantor(p.slice(p.lastIndexOf('/') + 1));
-    if (!pk) return false;
-    var n = lerNome(m);
-    if (n.as && n.as.length) return n.as.some(function (a) { return nomeDeCantor(a) === pk; });
-    return (' ' + nomeDeCantor(m.b) + ' ').indexOf(' ' + pk + ' ') >= 0;
-  }
-
-  // Mesma música em várias pastas do PC: escolhe qual cópia sobe.
-  // Só entram as cópias de tamanho parecido com a maior (até 2% menores). Entre elas, a da pasta do cantor ganha.
-  // Se ainda sobrar mais de uma, vale a primeira em ordem de nome da pasta (sempre a mesma, não muda a cada vez).
-  function escolherCopia(grupo) {
-    if (grupo.length === 1) return grupo[0];
-    var maior = Math.max.apply(null, grupo.map(function (m) { return m.t; }));
-    var perto = grupo.filter(function (m) { return m.t >= maior * 0.98; });
-    var doCantor = perto.filter(naPastaDoCantor);
-    var lista = doCantor.length ? doCantor : perto;
-    lista.sort(function (a, b) { return a.c < b.c ? -1 : (a.c > b.c ? 1 : 0); });
-    return lista[0];
-  }
-
+  // Músicas do PC que ainda não estão NA MESMA PASTA no Drive. Se o conteúdo já existe em outra pasta,
+  // na hora de subir o site cria só um atalho (veja subirFaltantes).
   function faltamSubir() {
     if (!D.itens) return [];
-    var noDrive = {};
-    D.itens.forEach(function (d) { if (d.site) noDrive[oDe(d)] = true; });
-    // Se a mesma música está em duas pastas do PC, sobe só uma cópia. As outras pastas continuam
-    // com a música nas playlists, porque o arquivo de playlists aponta para essa cópia (veja playlistsComId).
-    var grupos = {};
-    estado.arquivos.forEach(function (m) {
-      if (m.k && !noDrive[oDe(m)]) (grupos[oDe(m)] = grupos[oDe(m)] || []).push(m);
-    });
-    var melhor = {};
-    Object.keys(grupos).forEach(function (k) { melhor[k] = escolherCopia(grupos[k]); });
+    var tem = jaNasPastas();
     return estado.arquivos.filter(function (m) {
       if (!m.h) return false;
       if (!m.k) return true;
-      return melhor[oDe(m)] === m;
+      var ch = chaveNaPasta(pastaDoArquivo(m.c), m);
+      if (tem[ch]) return false;
+      tem[ch] = true;
+      return true;
     });
+  }
+
+  // Impressão digital (SHA-256) do conteúdo de um arquivo do PC.
+  async function impressao(f) {
+    var h = await crypto.subtle.digest('SHA-256', await f.arrayBuffer());
+    return Array.prototype.map.call(new Uint8Array(h), function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('');
+  }
+
+  // Arquivo de verdade no Drive com o MESMO conteúdo (ou null).
+  async function identicoNoDrive(f) {
+    var cand = D.itens.filter(function (d) { return d.site && !d.atalho && d.sha && d.t === f.size; });
+    if (!cand.length) return null;
+    var sha = await impressao(f);
+    return cand.filter(function (d) { return d.sha === sha; })[0] || null;
+  }
+
+  // Garante que a pasta tem um atalho para a música. Só dá certo se o Drive confirmar destino e pasta.
+  async function criarAtalho(alvo, pid, cam, nome) {
+    var r = await api(API + '?fields=id,parents,shortcutDetails&supportsAllDrives=true', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nome || alvo.fn, mimeType: MIME_ATALHO, parents: [pid], shortcutDetails: { targetId: alvo.id } }) });
+    if (!r.id || !r.shortcutDetails || r.shortcutDetails.targetId !== alvo.id || (r.parents || [])[0] !== pid) throw new Error('O Drive não confirmou o atalho.');
+    var item = itemAtalho(r.id, alvo, pid, cam, Date.now());
+    D.itens.push(item);
+    return item;
+  }
+
+  function paraLixeira(id) {
+    return api(API + '/' + encodeURIComponent(id) + '?fields=id&supportsAllDrives=true', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
   }
 
   function aspas(s) { return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
@@ -1817,7 +1849,7 @@
     var meta = JSON.stringify({ name: nomeDoArquivo(m.c), parents: [pastaId] });
     var cab = '--' + lim + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n--' + lim + '\r\nContent-Type: ' + (f.type || 'audio/mpeg') + '\r\n\r\n';
     var corpo = new Blob([cab, f, '\r\n--' + lim + '--']);
-    return api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+    return api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,md5Checksum,sha256Checksum', {
       method: 'POST',
       headers: { 'Content-Type': 'multipart/related; boundary=' + lim },
       body: corpo
@@ -1830,6 +1862,7 @@
     if (!lista.length) { aviso('Não falta nenhuma música para subir.'); return true; }
     D.ocupado = true;
     var certas = 0;
+    var atalhos = 0;
     var falhas = 0;
     var cache = {};
     try {
@@ -1842,9 +1875,16 @@
         desenhar();
         try {
           var pid = await pastaDoCaminho(pastaDoArquivo(m.c), cache);
-          var r = await subirArquivo(m, pid);
-          D.itens.push({ id: r.id, fn: nomeDoArquivo(m.c), p: PASTA_RAIZ + '/' + pastaDoArquivo(m.c), k: m.k, b: m.b, t: m.t, m: Date.now(), site: true });
-          certas++;
+          var cam = PASTA_RAIZ + '/' + pastaDoArquivo(m.c);
+          var igual = await identicoNoDrive(await m.h.getFile());
+          if (igual) {
+            await criarAtalho(igual, pid, cam, nomeDoArquivo(m.c));
+            atalhos++;
+          } else {
+            var r = await subirArquivo(m, pid);
+            D.itens.push({ id: r.id, fn: nomeDoArquivo(m.c), pid: pid, p: cam, k: m.k, b: m.b, t: m.t, m: Date.now(), md5: r.md5Checksum || '', sha: r.sha256Checksum || '', site: true });
+            certas++;
+          }
         } catch (e1) {
           if (!D.token) throw e1;
           falhas++;
@@ -1859,8 +1899,8 @@
     }
     reconstruir();
     D.ocupado = false;
-    var texto = 'Subi ' + certas + ' música(s) para a pasta "' + PASTA_RAIZ + '".' + (falhas ? ' ' + falhas + ' não deu certo. Clique no botão de novo para tentar essas.' : '');
-    if (certas > 0 && !quieto) {
+    var texto = 'Subi ' + certas + ' música(s) para a pasta "' + PASTA_RAIZ + '".' + (atalhos ? ' Criei ' + atalhos + ' atalho(s) para músicas que já estavam no Drive.' : '') + (falhas ? ' ' + falhas + ' não deu certo. Clique no botão de novo para tentar essas.' : '');
+    if (certas + atalhos > 0 && !quieto) {
       await enviarParaDrive();
       D.msg = texto + ' ' + D.msg;
     } else {
@@ -1873,77 +1913,118 @@
 
   // ---------- Google Drive: repetidas (só manda para a LIXEIRA, nunca apaga de vez) ----------
 
-  // Em cada grupo de repetidas DA PASTA DO SITE, escolhe qual fica:
-  // a maior; se o tamanho for quase igual (até 2% de diferença), a de nome mais curto.
-  // Só manda para a lixeira cópias com tamanho parecido (até 10% menores). O resto não é mexido.
+  // Repetida = arquivo da pasta do site com CONTEÚDO IDÊNTICO (mesmo MD5 e tamanho). Nome parecido não basta.
+  // Fica a cópia que já tem mais atalhos; no empate, a de nome mais curto.
   function planoLixeira() {
     var gs = {};
+    var usos = {};
     (D.itens || []).forEach(function (d) {
-      if (d.site && d.k && !d.semPerm) (gs[d.k] = gs[d.k] || []).push(d);
+      if (d.atalho) usos[d.id] = (usos[d.id] || 0) + 1;
+      else if (d.site && d.md5 && d.t && d.pid) (gs[d.md5 + ':' + d.t] = gs[d.md5 + ':' + d.t] || []).push(d);
     });
     var out = [];
     Object.keys(gs).forEach(function (k) {
       var arr = gs[k];
       if (arr.length < 2) return;
-      var maior = Math.max.apply(null, arr.map(function (d) { return d.t; }));
-      if (!maior) return;
-      var perto = arr.filter(function (d) { return d.t >= maior * 0.98; });
-      perto.sort(function (a, b) {
-        return (a.fn.length - b.fn.length) || ((a.p + '/' + a.fn) < (b.p + '/' + b.fn) ? -1 : 1);
+      arr.sort(function (a, b) {
+        return ((usos[b.id] || 0) - (usos[a.id] || 0)) || (a.fn.length - b.fn.length) || ((a.p + '/' + a.fn) < (b.p + '/' + b.fn) ? -1 : 1);
       });
-      var manter = perto[0];
-      var lixo = arr.filter(function (d) { return d !== manter && d.t >= maior * 0.9; });
-      if (lixo.length) out.push({ manter: manter, lixo: lixo });
+      var lixo = arr.slice(1).filter(function (d) { return !d.semPerm; });
+      if (lixo.length) out.push({ manter: arr[0], lixo: lixo });
     });
     return out;
+  }
+
+  // Nomes parecidos com conteúdo diferente: o site NÃO mexe, só lista para você conferir.
+  function nomesParecidos() {
+    var gs = {};
+    (D.itens || []).forEach(function (d) { if (d.site && !d.atalho && d.k) (gs[d.k] = gs[d.k] || []).push(d); });
+    return Object.keys(gs).filter(function (k) {
+      return gs[k].some(function (d) { return !d.md5 || d.md5 !== gs[k][0].md5; }) && gs[k].length > 1;
+    }).map(function (k) { return gs[k]; });
+  }
+
+  // Tira UMA cópia repetida com segurança: 1) cria os atalhos que vão substituir; 2) manda a cópia para a lixeira.
+  // Se qualquer passo falhar, desfaz os atalhos novos e a cópia continua onde estava.
+  async function trocarPorAtalho(copia, manter) {
+    var antigos = D.itens.filter(function (d) { return d.atalho && d.id === copia.id; });
+    var novos = [];
+    try {
+      var lugares = [copia].concat(antigos);
+      for (var i = 0; i < lugares.length; i++) {
+        var l = lugares[i];
+        var jaTem = l.pid === manter.pid || D.itens.some(function (d) { return d.atalho && d.id === manter.id && d.pid === l.pid; });
+        if (!jaTem) novos.push(await criarAtalho(manter, l.pid, l.p));
+      }
+      await paraLixeira(copia.id);
+    } catch (e) {
+      // Só desfaz se o Drive CONFIRMAR que a cópia continua lá. Na dúvida (ex.: a internet caiu depois do
+      // pedido), os atalhos ficam: um atalho a mais não faz mal, um a menos tiraria a música da pasta.
+      var continuaLa = false;
+      try { continuaLa = (await api(API + '/' + encodeURIComponent(copia.id) + '?fields=trashed&supportsAllDrives=true')).trashed === false; } catch (e0) { /* sem confirmação */ }
+      if (!continuaLa) throw e;
+      for (var j = 0; j < novos.length; j++) {
+        try {
+          await paraLixeira(novos[j].atalho);
+          D.itens.splice(D.itens.indexOf(novos[j]), 1);
+        } catch (e2) { /* sobra um atalho a mais; a cópia continua lá, nada se perde */ }
+      }
+      throw e;
+    }
+    D.itens = D.itens.filter(function (d) { return d !== copia && antigos.indexOf(d) < 0; });
+    // Os atalhos que apontavam para a cópia já foram substituídos; tira os que sobraram sem destino.
+    for (var a = 0; a < antigos.length; a++) {
+      try { await paraLixeira(antigos[a].atalho); } catch (e3) { if (!D.token) throw e3; }
+    }
+  }
+
+  // Antes de mexer num grupo, confere no Drive se a cópia que vai ficar ainda existe e não mudou.
+  async function aindaIgual(d) {
+    var r = await api(API + '/' + encodeURIComponent(d.id) + '?fields=trashed,md5Checksum&supportsAllDrives=true');
+    return !r.trashed && r.md5Checksum === d.md5;
   }
 
   async function mandarParaLixeira(quieto) {
     if (D.ocupado) return false;
     var plano = planoLixeira();
     var total = plano.reduce(function (s, g) { return s + g.lixo.length; }, 0);
-    if (!total) { aviso('Não tem repetidas na pasta "' + PASTA_RAIZ + '" para limpar.'); return true; }
+    if (!total) { aviso('Não tem cópias idênticas na pasta "' + PASTA_RAIZ + '" para limpar.'); return true; }
     if (!(await UI.confirmar({ total: total, itens: plano.map(function (g) { return { fica: g.manter.p + '/' + g.manter.fn, tam: g.manter.t, vai: g.lixo.map(function (d) { return d.p + '/' + d.fn; }) }; }) }))) return 'cancelado';
     D.ocupado = true;
     var certas = 0;
     var falhas = 0;
     var semPerm = 0;
-    var idsOk = {};
+    var feitas = 0;
     try {
       for (var g = 0; g < plano.length; g++) {
         for (var x = 0; x < plano[g].lixo.length; x++) {
           var d = plano[g].lixo[x];
-          D.msg = 'Mandando para a lixeira ' + (certas + falhas + 1) + ' de ' + total + '... (não feche esta página)';
+          D.msg = 'Trocando cópia por atalho ' + (++feitas) + ' de ' + total + '... (não feche esta página)';
           desenhar();
           try {
-            await api(API + '/' + encodeURIComponent(d.id) + '?fields=id&supportsAllDrives=true', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
-            idsOk[d.id] = true;
-            estado.fantasmas.push({ c: relDoDrive(d.p) + '/' + d.fn, k: d.k, b: d.b });
+            if (!(await aindaIgual(plano[g].manter)) || !(await aindaIgual(d))) { falhas++; continue; }
+            await trocarPorAtalho(d, plano[g].manter);
             certas++;
           } catch (e1) {
             if (!D.token) throw e1;
-            // 403/404: o site só mexe em arquivos que ele mesmo criou. Os outros você apaga pelo Drive.
+            // 403/404: o site não tem permissão nesse arquivo ou pasta (colocados por fora do site).
             if (e1.status === 403 || e1.status === 404) { d.semPerm = true; semPerm++; } else { falhas++; }
           }
         }
       }
     } catch (e) {
-      D.itens = D.itens.filter(function (d) { return !idsOk[d.id]; });
       reconstruir();
       D.ocupado = false;
-      D.msg = 'Parou depois de mandar ' + certas + ' cópia(s) para a lixeira. ' + e.message;
+      D.msg = 'Parou depois de trocar ' + certas + ' cópia(s) por atalho. ' + e.message;
       desenhar();
       return false;
     }
-    D.itens = D.itens.filter(function (d) { return !idsOk[d.id]; });
     reconstruir();
     D.ocupado = false;
-    var texto = 'Mandei ' + certas + ' cópia(s) para a lixeira do Drive.' + (falhas ? ' ' + falhas + ' não deu certo. Clique no botão de novo para tentar essas.' : '') + (semPerm ? ' ' + semPerm + ' cópia(s) o site não tem permissão para mexer (foram colocadas na pasta por fora do site). Apague essas pelo próprio Drive: veja a lista "Repetidas com arquivos fora da pasta".' : '');
+    var texto = 'Mandei ' + certas + ' cópia(s) para a lixeira do Drive, com atalho no lugar quando precisava.' + (falhas ? ' ' + falhas + ' não deu certo. Leia o Drive de novo e tente outra vez.' : '') + (semPerm ? ' ' + semPerm + ' cópia(s) o Drive não deixou o site mexer (provavelmente foram colocadas por fora do site). Elas continuam onde estavam.' : '');
     if (certas > 0 && !quieto) {
       await enviarParaDrive();
       D.msg = texto + ' ' + D.msg;
-    } else if (certas > 0 && !quieto) {
-      D.msg = texto + ' Para atualizar o arquivo de playlists, escolha a pasta das músicas e clique em "Atualizar tudo".';
     } else {
       D.msg = texto;
     }
@@ -2067,12 +2148,12 @@
     var totalLixo = 0;
     if (D.itens) {
       D.itens.forEach(function (d) {
-        if (d.site) { noSite[oDe(d)] = true; nSite++; }
-        if (d.k) (gd[d.k] = gd[d.k] || []).push(d);
+        if (d.site) { noSite[chaveNaPasta(relDoDrive(d.p), d)] = true; nSite++; }
+        if (d.k && !d.atalho) (gd[d.k] = gd[d.k] || []).push(d);
       });
       if (estado.arquivos.length) {
         faltam = faltamSubir();
-        var jaTem = estado.arquivos.filter(function (m) { return noSite[oDe(m)]; }).length;
+        var jaTem = estado.arquivos.filter(function (m) { return noSite[chaveNaPasta(pastaDoArquivo(m.c), m)]; }).length;
         sit.appendChild(el('p', jaTem + ' já estão na pasta "' + PASTA_RAIZ + '". ' + faltam.length + ' ainda faltam enviar.', 'situacao'));
       } else {
         sit.appendChild(el('p', 'Na pasta "' + PASTA_RAIZ + '" do Drive há ' + nSite + ' músicas. Escolha a pasta do PC para comparar.', 'situacao'));
@@ -2090,8 +2171,8 @@
       var temPasta = estado.arquivos.length > 0;
       var motBase = !lido ? 'faça o passo 1 primeiro.' : (!temPasta ? 'escolha a pasta do PC na tela principal primeiro.' : '');
       caixaAc.appendChild(acaoItem('1. ' + (lido ? 'Ler o Drive de novo' : 'Ler o Drive'), 'Só lê', 'Vê o que já está no seu Drive. Comece por aqui: os outros passos dependem deste.', function () { lerDrive(); }, ocup));
-      caixaAc.appendChild(acaoItem('2. ' + (faltam.length ? 'Subir as ' + faltam.length + ' que faltam' : 'Subir as que faltam'), 'Sobe arquivos', 'Cria a pasta \"' + PASTA_RAIZ + '\" no Drive e sobe só uma cópia de cada música (a maior).', function () { subirFaltantes(); }, ocup || !!motBase || !faltam.length, motBase || 'não falta nada: tudo já está no Drive.'));
-      caixaAc.appendChild(acaoItem('3. ' + (totalLixo ? 'Mandar ' + totalLixo + ' repetidas para a lixeira' : 'Limpar as repetidas'), 'Você confirma antes', 'Só dentro de \"' + PASTA_RAIZ + '\". Fica a cópia maior; dá para recuperar pela lixeira do Drive.', function () { mandarParaLixeira(); }, ocup || !lido || !totalLixo, !lido ? 'faça o passo 1 primeiro.' : 'não há repetidas dentro de \"' + PASTA_RAIZ + '\".'));
+      caixaAc.appendChild(acaoItem('2. ' + (faltam.length ? 'Subir as ' + faltam.length + ' que faltam' : 'Subir as que faltam'), 'Sobe arquivos', 'Cria a pasta \"' + PASTA_RAIZ + '\" no Drive. Música idêntica a uma que já está lá vira só um atalho.', function () { subirFaltantes(); }, ocup || !!motBase || !faltam.length, motBase || 'não falta nada: tudo já está no Drive.'));
+      caixaAc.appendChild(acaoItem('3. ' + (totalLixo ? 'Mandar ' + totalLixo + ' repetidas para a lixeira' : 'Limpar as repetidas'), 'Você confirma antes', 'Só arquivos idênticos dentro de \"' + PASTA_RAIZ + '\". Cria o atalho antes. Atualize o Toxic Player primeiro.', function () { mandarParaLixeira(); }, ocup || !lido || !totalLixo, !lido ? 'faça o passo 1 primeiro.' : 'não há repetidas dentro de \"' + PASTA_RAIZ + '\".'));
       caixaAc.appendChild(acaoItem('4. Atualizar as playlists no Drive', 'Drive', 'Coloca o arquivo de playlists (para o app do celular) na pasta \"Toxic Playlists\" do seu Drive.', function () { enviarParaDrive(); }, ocup || !lido, 'faça o passo 1 primeiro.'));
       ac.appendChild(caixaAc);
 
@@ -2123,6 +2204,16 @@
         linhasSimples(corpo, plano.map(function (g) {
           return 'Fica: ' + g.manter.p + '/' + g.manter.fn + ' (' + (g.manter.t / 1048576).toFixed(1) + ' MB)  →  Lixeira: ' + g.lixo.map(function (d) { return d.p + '/' + d.fn + ' (' + (d.t / 1048576).toFixed(1) + ' MB)'; }).join('  |  ');
         }), 200);
+      }));
+      var parecidos = nomesParecidos();
+      caixaL.appendChild(recolhivel('parecidos', 'Nomes parecidos com conteúdo diferente (o site não mexe)', parecidos.length, function (corpo) {
+        if (!parecidos.length) { corpo.appendChild(el('div', 'Nenhuma.', 'linha-simples mu')); return; }
+        parecidos.slice(0, 100).forEach(function (gr0) {
+          var gr = el('div', null, 'grupo-simples');
+          gr0.forEach(function (d) { gr.appendChild(linhaDrive(d)); });
+          corpo.appendChild(gr);
+        });
+        if (parecidos.length > 100) corpo.appendChild(el('div', 'Mostrando só os 100 primeiros grupos.', 'linha-simples mu'));
       }));
       // Repetidas que envolvem arquivos FORA da pasta do site: o site não mexe, você apaga pelo Drive.
       var fora = Object.keys(gd).filter(function (k) {

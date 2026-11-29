@@ -55,7 +55,9 @@ O botão **Ferramentas extras** (no topo) abre uma página com o que se usa rara
 
 **Segurança (CSP no `index.html`).** O Deezer bloqueia chamadas diretas do navegador (CORS), então o site usa o modo JSONP do Deezer (`output=jsonp`). Por isso `script-src` ganhou **só** `https://api.deezer.com`. Nada mais foi aberto (`connect-src`, `default-src` e `img-src` continuam iguais).
 
-**Drive como fonte.** As playlists vêm das pastas de "Músicas do Site". Como o site sobe só uma cópia de música repetida, ele também lembra, pelo `playlists-inteligentes.json` antigo, em quais playlists cada música estava. O formato do JSON (`toxic-playlists`, versão 2) não mudou.
+**Atalhos.** Música com conteúdo idêntico fica em um arquivo só; as outras pastas recebem um atalho do Drive. O site cria o atalho antes de mandar uma cópia para a lixeira. O Toxic Player precisa estar na versão que lê atalhos. Não apague a pasta onde está o arquivo de verdade sem antes mover o arquivo: os atalhos parariam de funcionar. Nomes parecidos com conteúdo diferente não são mexidos.
+
+**Drive como fonte.** As playlists vêm das pastas de "Músicas do Site". O site também lembra, pelo `playlists-inteligentes.json` antigo, em quais playlists cada música estava. O formato do JSON (`toxic-playlists`, versão 2) não mudou.
 
 Programa simples que roda no navegador (Chrome ou Edge).
 

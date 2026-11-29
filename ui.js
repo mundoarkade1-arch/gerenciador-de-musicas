@@ -345,7 +345,7 @@
         lista.appendChild(b);
       });
     });
-    var intro = 'Em cada grupo, fica a cópia maior. Confira antes de confirmar.' + (dados.itens.length > 300 ? ' Mostrando só os 300 primeiros grupos de ' + dados.itens.length + '.' : '');
+    var intro = 'Só entram arquivos com conteúdo idêntico. Onde precisar, o site cria um atalho antes de remover a cópia. Confirme só se o Toxic Player já foi atualizado para ler atalhos.' + (dados.itens.length > 300 ? ' Mostrando só os 300 primeiros grupos de ' + dados.itens.length + '.' : '');
     var r = await janela({
       titulo: 'Mandar ' + dados.total + (dados.total === 1 ? ' cópia' : ' cópias') + ' para a lixeira?',
       intro: intro,
