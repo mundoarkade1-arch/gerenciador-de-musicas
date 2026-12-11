@@ -1007,7 +1007,7 @@
         var a = (t.artist && t.artist.name) || '';
         var ti = t.title || '';
         var ts = t.title_short || '';
-        out.push(ts && ts !== ti ? [a, ti, ts] : [a, ti]);
+        out.push([a, ti, ts && ts !== ti ? ts : '', String(t.id || '')]); // 4º item: número da música no Deezer
       });
       idx += data.length;
       if (!data.length || (total !== null && idx >= total) || (total === null && !r.next)) break;
@@ -1075,7 +1075,7 @@
     var memo = dzMemo[x.p];
     if (memo && memo.q === r.q && memo.n === x.ms.length) return memo.f;
     var f = [];
-    r.fx.forEach(function (t) { if (!dzTem(x.ms, t)) f.push({ a: t[0], t: t[1] }); });
+    r.fx.forEach(function (t) { if (!dzTem(x.ms, t)) f.push({ a: t[0], t: t[1], id: t[3] || '' }); });
     dzMemo[x.p] = { q: r.q, n: x.ms.length, f: f };
     return f;
   }
@@ -1241,6 +1241,14 @@
           bc.style.marginTop = '12px';
           bc.onclick = function () { copiar(f.map(function (m) { return (m.a ? m.a + ' - ' : '') + m.t; }).join('\n'), bc); };
           corpo.appendChild(bc);
+          var bd = el('button', 'Baixar as ' + f.length + ' que faltam com o ASC Downloader', 'btn-p peq');
+          bd.type = 'button';
+          bd.style.margin = '12px 0 0 8px';
+          bd.disabled = ocup;
+          var st = el('p', 'O ASC Downloader precisa estar aberto no computador e logado no Deezer. Depois de baixar, o site sobe tudo para o seu Drive sozinho.', 'nota');
+          bd.onclick = function () { baixarComApp(atual(), f, bd, st); };
+          corpo.appendChild(bd);
+          corpo.appendChild(st);
         }
         if (r.q) corpo.appendChild(el('p', 'Conferido no Deezer em ' + dataTxt(r.q) + '. A lista acima se atualiza sozinha quando o Drive muda.', 'nota'));
       }
@@ -2785,6 +2793,7 @@
 
   // Lê as músicas de uma pasta do PC (escolhida agora ou lembrada de antes).
   async function lerPasta(pasta) {
+    estado.pastaHandle = pasta;
     try {
       UI.msg('Lendo as músicas... aguarde um pouco.');
       var lista = [];
@@ -2804,6 +2813,50 @@
     } catch (e2) {
       UI.msg('Deu erro ao ler as músicas (' + (e2 && e2.name ? e2.name : 'erro') + '). Tente de novo.');
       desenhar(true);
+    }
+  }
+
+  // ---------- ASC Downloader: baixar o que falta e subir para o Drive ----------
+  // O app roda no computador (porta 6595). Só este site tem licença do app para falar com ele.
+  var APP_DL = 'http://localhost:6595/api/external/';
+
+  async function appDl(rota, corpo) {
+    var r = await fetch(APP_DL + rota, corpo ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) } : {});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  async function baixarComApp(x, faltas, botao, aviso0) {
+    function dizer(t) { aviso0.textContent = t; }
+    if (ocupadoAgora()) return;
+    if (!D.token) { dizer('Clique em "Entrar com o Google" primeiro.'); return; }
+    if (!estado.pastaHandle) { dizer('Antes, escolha a pasta de downloads do ASC Downloader (botão "Escolher pasta do PC" na tela principal).'); return; }
+    if (faltas.some(function (m) { return !m.id; })) { dizer('Falta o número das músicas no Deezer. Clique em "Conferir de novo" e tente outra vez.'); return; }
+    botao.disabled = true;
+    try {
+      var st;
+      try { st = await appDl('status'); } catch (e) { dizer('Não achei o ASC Downloader. Abra o app no computador e tente de novo.'); return; }
+      if (!st.loggedIn) { dizer('Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.'); return; }
+      if (st.pending) { dizer('O ASC Downloader ainda está baixando outras músicas. Espere terminar e tente de novo.'); return; }
+      var falhasAntes = st.failed;
+      var r = await appDl('addToQueue', { urls: faltas.map(function (m) { return 'https://www.deezer.com/track/' + m.id; }), folder: x.nome });
+      if (!r.result) { dizer(r.errid === 'NotLoggedIn' ? 'Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.' : 'O ASC Downloader não aceitou o pedido (' + (r.errid || 'erro') + ').'); return; }
+      for (var i = 0; i < 1200; i++) { // até 1 hora
+        await new Promise(function (ok) { setTimeout(ok, 3000); });
+        st = await appDl('status');
+        dizer('Baixando... ainda faltam ' + st.pending + ' item(ns). Não feche esta página.');
+        if (!st.pending) break;
+      }
+      if (st.pending) { dizer('Passou de 1 hora e ainda tem música baixando. Quando acabar, clique em "Atualizar tudo".'); return; }
+      var falhou = st.failed - falhasAntes;
+      dizer('Download pronto' + (falhou > 0 ? ' (' + falhou + ' com erro, veja no app)' : '') + '. Subindo para o Drive...');
+      await lerPasta(estado.pastaHandle);
+      await atualizarTudo();
+      dizer('Pronto. ' + D.msg);
+    } catch (e) {
+      dizer('Deu erro falando com o ASC Downloader (' + (e && e.message ? e.message : 'erro') + '). Ele está aberto?');
+    } finally {
+      botao.disabled = false;
     }
   }
 
