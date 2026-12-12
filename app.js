@@ -80,7 +80,7 @@
           var i = item.name.lastIndexOf('.');
           var ext = i < 0 ? '(sem tipo)' : item.name.slice(i + 1).toLowerCase();
           if (EXT.indexOf(ext) >= 0) {
-            var f = await item.getFile();
+            var f = item.info || await item.getFile();
             var s = item.name.slice(0, i);
             lista.push({ c: cam + item.name, k: chaveNome(s, false), b: chaveNome(s, true), t: f.size, m: f.lastModified, h: item });
           } else {
@@ -1603,7 +1603,7 @@
         callback: function (r) {
           if (r && r.access_token) {
             D.token = r.access_token;
-            setTimeout(lerDrive, 0);
+            setTimeout(function () { if (autoLigado()) automatico(); else lerDrive(); }, 0);
           } else {
             D.msg = 'O login não deu certo' + (r && r.error ? ' (' + r.error + ')' : '') + '. Tente de novo.';
           }
@@ -2826,6 +2826,33 @@
     return r.json();
   }
 
+  // Manda as músicas que faltam ao ASC Downloader e espera terminar. Devolve { ok, falhou, motivo }.
+  // Não mexe na tela: quem chama decide o que mostrar (dizer recebe o texto de andamento).
+  async function baixarFaltas(x, faltas, dizer) {
+    var st;
+    try { st = await appDl('status'); } catch (e) { return { ok: false, motivo: 'Não achei o ASC Downloader. Abra o app no computador e tente de novo.' }; }
+    if (!st.loggedIn) return { ok: false, motivo: 'Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.' };
+    // Se o app ainda está baixando outra coisa, espera (até 30 minutos) em vez de desistir.
+    for (var w = 0; st.pending && w < 600; w++) {
+      dizer('O ASC Downloader ainda está baixando outras músicas (' + st.pending + '). Esperando...');
+      await new Promise(function (ok) { setTimeout(ok, 3000); });
+      st = await appDl('status');
+    }
+    if (st.pending) return { ok: false, motivo: 'O ASC Downloader continuou ocupado por 30 minutos. Tente de novo mais tarde.' };
+    var falhasAntes = st.failed;
+    var r = await appDl('addToQueue', { urls: faltas.map(function (m) { return 'https://www.deezer.com/track/' + m.id; }), folder: x.nome });
+    if (!r.result) return { ok: false, motivo: r.errid === 'NotLoggedIn' ? 'Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.' : 'O ASC Downloader não aceitou o pedido (' + (r.errid || 'erro') + ').' };
+    for (var i = 0; i < 1200; i++) { // até 1 hora
+      await new Promise(function (ok) { setTimeout(ok, 3000); });
+      st = await appDl('status');
+      dizer('Baixando "' + x.mostrado + '"... ainda faltam ' + st.pending + ' item(ns). Não feche esta página.');
+      if (!st.pending) break;
+    }
+    if (st.pending) return { ok: false, motivo: 'Passou de 1 hora e ainda tem música baixando. Quando acabar, clique em "Atualizar tudo".' };
+    return { ok: true, falhou: Math.max(0, st.failed - falhasAntes) };
+  }
+
+  // Botão "Baixar as N que faltam" de uma playlist (jeito manual).
   async function baixarComApp(x, faltas, botao, aviso0) {
     function dizer(t) { aviso0.textContent = t; }
     if (ocupadoAgora()) return;
@@ -2834,22 +2861,9 @@
     if (faltas.some(function (m) { return !m.id; })) { dizer('Falta o número das músicas no Deezer. Clique em "Conferir de novo" e tente outra vez.'); return; }
     botao.disabled = true;
     try {
-      var st;
-      try { st = await appDl('status'); } catch (e) { dizer('Não achei o ASC Downloader. Abra o app no computador e tente de novo.'); return; }
-      if (!st.loggedIn) { dizer('Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.'); return; }
-      if (st.pending) { dizer('O ASC Downloader ainda está baixando outras músicas. Espere terminar e tente de novo.'); return; }
-      var falhasAntes = st.failed;
-      var r = await appDl('addToQueue', { urls: faltas.map(function (m) { return 'https://www.deezer.com/track/' + m.id; }), folder: x.nome });
-      if (!r.result) { dizer(r.errid === 'NotLoggedIn' ? 'Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.' : 'O ASC Downloader não aceitou o pedido (' + (r.errid || 'erro') + ').'); return; }
-      for (var i = 0; i < 1200; i++) { // até 1 hora
-        await new Promise(function (ok) { setTimeout(ok, 3000); });
-        st = await appDl('status');
-        dizer('Baixando... ainda faltam ' + st.pending + ' item(ns). Não feche esta página.');
-        if (!st.pending) break;
-      }
-      if (st.pending) { dizer('Passou de 1 hora e ainda tem música baixando. Quando acabar, clique em "Atualizar tudo".'); return; }
-      var falhou = st.failed - falhasAntes;
-      dizer('Download pronto' + (falhou > 0 ? ' (' + falhou + ' com erro, veja no app)' : '') + '. Subindo para o Drive...');
+      var r = await baixarFaltas(x, faltas, dizer);
+      if (!r.ok) { dizer(r.motivo); return; }
+      dizer('Download pronto' + (r.falhou > 0 ? ' (' + r.falhou + ' com erro, veja no app)' : '') + '. Subindo para o Drive...');
       await lerPasta(estado.pastaHandle);
       await atualizarTudo();
       dizer('Pronto. ' + D.msg);
@@ -2880,13 +2894,13 @@
     await lerPasta(pasta);
   }
 
-  function ocupadoAgora() { return !!(D.ocupado || D.tudo || DZ.ocupado || UI.andamento.ativo); }
+  function ocupadoAgora() { return !!(D.ocupado || D.tudo || DZ.ocupado || UI.andamento.ativo || AUTO.rodando); }
 
   // O botão grande: entra com o Google ou atualiza tudo.
   function acaoPrincipal() {
     if (ocupadoAgora()) return;
     if (!D.token) { entrar(); return; }
-    atualizarTudo();
+    if (autoLigado()) automatico(); else atualizarTudo();
   }
 
   // "Usar a pasta de antes": aparece se o site lembra de uma pasta.
@@ -2936,6 +2950,176 @@
     desenhar(true);
     if (estado.ferramenta === 'motor' && D.token && !M.status && !M.erro && !M.ocupado) lerMotor();
   }
+
+  // ---------- Modo automático: logou, o site faz o resto ----------
+  // Ordem: Drive -> pasta do PC (pelo ASC Downloader) -> conferir o Deezer -> baixar o que falta ->
+  // subir ao Drive -> (opcional) IA com certeza alta. Cada etapa que não dá é anotada e o resto continua.
+  var AUTO = { rodando: false };
+  var AUTO_CHAVE = 'gm_auto';       // padrão ligado
+  var AUTO_IA_CHAVE = 'gm_auto_ia'; // padrão DESLIGADO: a IA só decide sozinha se a pessoa ligar
+  var AUTO_MAX_BAIXAR = 300;        // por vez; o resto continua na próxima
+  var AUTO_VALE_CONFERENCIA = 12 * 3600 * 1000;
+
+  function lerFlag(chave, padrao) {
+    try { var v = localStorage.getItem(chave); return v === null ? padrao : v === '1'; } catch (e) { return padrao; }
+  }
+  function gravarFlag(chave, v) { try { localStorage.setItem(chave, v ? '1' : '0'); } catch (e) { /* vale só desta vez */ } }
+  function autoLigado() { return lerFlag(AUTO_CHAVE, true); }
+  function autoIALigado() { return lerFlag(AUTO_IA_CHAVE, false); }
+
+  function pintarAuto() {
+    var a = $('botaoAuto');
+    var b = $('botaoAutoIA');
+    if (a) a.textContent = autoLigado() ? 'Automático: ligado (clique para desligar)' : 'Automático: desligado (clique para ligar)';
+    if (b) b.textContent = autoIALigado() ? 'IA sozinha: ligada (clique para desligar)' : 'IA sozinha: desligada (clique para ligar)';
+  }
+
+  // Lê as músicas da pasta de downloads do ASC Downloader. Devolve '' se deu certo, ou o motivo.
+  async function lerPastaDoApp() {
+    try {
+      var r = await PCAPP.pasta();
+      await lerPasta(r.handle);
+      return r.truncado ? 'A pasta tem músicas demais: só li parte delas.' : '';
+    } catch (e) {
+      return 'Não consegui ler a pasta pelo ASC Downloader (' + (e && e.message ? e.message : 'erro') + '). Atualize o app para a versão 0.5.6 ou mais nova.';
+    }
+  }
+
+  async function automatico() {
+    if (AUTO.rodando || D.ocupado || D.tudo || DZ.ocupado) return;
+    if (!D.token) { aviso('Clique em "Entrar com o Google" primeiro.'); return; }
+    AUTO.rodando = true;
+    var notas = [];
+    function passo(t) { D.msg = t + ' (não feche esta página)'; desenhar(); }
+    try {
+      passo('Lendo o seu Drive...');
+      if (!(await lerDrive())) return;
+
+      // 1) Pasta do PC, entregue pelo ASC Downloader (sempre a mesma, sem escolher).
+      var st = null;
+      try { st = await PCAPP.status(); } catch (e) { st = null; }
+      if (!st) {
+        notas.push('O ASC Downloader não está aberto, então não baixei nem subi músicas do PC. Abra o app e clique em "Atualizar tudo".');
+      } else {
+        passo('Lendo as músicas da pasta do PC...');
+        var m1 = await lerPastaDoApp();
+        if (m1) notas.push(m1);
+      }
+
+      // 2) Conferir com o Deezer só o que ainda não foi conferido (ou está velho).
+      var velhas = candidatasDz().filter(function (x) {
+        var r = dz.res[x.p];
+        if (!r || r.est === 'erro') return true;
+        if (r.est !== 'ok') return false; // "não achei" e "escolha uma" esperam você
+        return Date.now() - r.q > AUTO_VALE_CONFERENCIA || (Array.isArray(r.fx) && r.fx.some(function (t) { return !t[3]; }));
+      }).map(function (x) { return x.p; });
+      if (velhas.length) await dzConferir(velhas);
+
+      // 3) Baixar o que falta (só com o app aberto e logado no Deezer).
+      if (st && st.loggedIn) {
+        var lista = candidatasDz().map(function (x) { return { x: x, f: dzFaltam(x) || [] }; }).filter(function (q) { return q.f.length; });
+        var semNumero = lista.filter(function (q) { return q.f.some(function (m) { return !m.id; }); }).length;
+        lista = lista.filter(function (q) { return q.f.every(function (m) { return m.id; }); });
+        var restante = AUTO_MAX_BAIXAR, baixadas = 0, falhou = 0, parou = '';
+        for (var i = 0; i < lista.length && restante > 0 && !parou; i++) {
+          var parte = lista[i].f.slice(0, restante);
+          var rb = await baixarFaltas(lista[i].x, parte, function (t) { D.msg = t; desenhar(); });
+          if (!rb.ok) { parou = rb.motivo; break; }
+          baixadas += parte.length;
+          falhou += rb.falhou;
+          restante -= parte.length;
+        }
+        if (baixadas) {
+          notas.push('Baixei ' + baixadas + ' música(s) pelo ASC Downloader' + (falhou ? ' (' + falhou + ' com erro, veja no app)' : '') + '.');
+          passo('Lendo de novo a pasta do PC...');
+          var m2 = await lerPastaDoApp();
+          if (m2) notas.push(m2);
+        }
+        var sobrou = lista.reduce(function (n, q) { return n + q.f.length; }, 0) - baixadas;
+        if (parou) notas.push(parou);
+        else if (sobrou > 0) notas.push('Ainda faltam ' + sobrou + ' música(s). Clique em "Atualizar tudo" de novo para continuar.');
+        if (semNumero) notas.push(semNumero + ' playlist(s) precisam de "Conferir de novo" no Deezer antes de baixar.');
+      } else if (st && !st.loggedIn) {
+        notas.push('Entre na sua conta do Deezer dentro do ASC Downloader para eu baixar o que falta.');
+      }
+
+      // 4) Subir ao Drive, limpar cópias idênticas e atualizar as playlists.
+      await atualizarTudo();
+      notas.push(D.msg);
+
+      // 5) IA, só se a pessoa ligou.
+      if (autoIALigado()) await iaAutomatica(notas);
+    } catch (e) {
+      notas.push('Parou: ' + (e && e.message ? e.message : 'erro') + '. O que já foi feito ficou guardado; clique em "Atualizar tudo" para continuar.');
+    } finally {
+      AUTO.rodando = false;
+      if (notas.length) D.msg = 'Automático: ' + notas.join(' ');
+      desenhar(true);
+    }
+  }
+
+  // IA sem janela: só aplica sugestões com certeza "alta". As outras ficam para você ver em "Organizar com IA".
+  async function iaAutomatica(notas) {
+    var chave = iaChave();
+    if (!chave) { notas.push('IA: falta a chave da Gemini (cole uma vez em "Organizar com IA").'); return; }
+    if (!(await lerDrive())) return;
+    D.ocupado = true;
+    var certas = 0, falhas = 0, deixadas = 0;
+    try {
+      var c = IA.candidatos(D.itens);
+      var cache = iaLer(IA_CACHE);
+      var novos = c.grupos.filter(function (g) { return !cache[g.assinatura]; }).slice(0, IA_POR_PEDIDO * IA_MAX_PEDIDOS);
+      for (var i = 0; i < novos.length; i += IA_POR_PEDIDO) {
+        var lote = novos.slice(i, i + IA_POR_PEDIDO);
+        D.msg = 'A IA está analisando ' + (i + 1) + ' a ' + (i + lote.length) + ' de ' + novos.length + ' (não feche esta página)';
+        desenhar();
+        try {
+          var resp = IA.lerResposta(await IA.perguntar(chave, IA.montarPedido(lote)), lote);
+          Object.keys(resp).forEach(function (n) { cache[lote[n].assinatura] = resp[n]; });
+          iaGuardar(IA_CACHE, cache);
+        } catch (e) {
+          notas.push('IA: ' + (/Gemini/.test(e.message) ? e.message : 'não consegui usar a resposta (internet ou formato).'));
+          break;
+        }
+      }
+      var trocadas = iaLer(IA_TROCADAS);
+      for (var g = 0; g < c.grupos.length; g++) {
+        var sugs = cache[c.grupos[g].assinatura] || [];
+        for (var k = 0; k < sugs.length; k++) {
+          var s = sugs[k];
+          if (s.certeza !== 'alta') { deixadas++; continue; }
+          var itens = c.grupos[g].itens.filter(function (d) { return s.ids.indexOf(d.id) >= 0; });
+          var manter = itens.filter(function (d) { return d.id === s.manter; })[0];
+          if (!manter || itens.length < 2) continue;
+          for (var y = 0; y < itens.length; y++) {
+            var copia = itens[y];
+            if (copia === manter) continue;
+            D.msg = 'Trocando por atalho: ' + copia.fn + ' (não feche esta página)';
+            desenhar();
+            try {
+              if (!(await aindaIgual(manter)) || !(await aindaIgual(copia))) { falhas++; continue; }
+              await trocarPorAtalho(copia, manter);
+              trocadas[chaveNaPasta(relDoDrive(copia.p), copia)] = true;
+              iaGuardar(IA_TROCADAS, trocadas);
+              certas++;
+            } catch (e2) {
+              if (!D.token) throw e2;
+              falhas++;
+            }
+          }
+        }
+      }
+      reconstruir();
+    } finally {
+      D.ocupado = false;
+    }
+    if (certas) { await enviarParaDrive(); notas.push(D.msg); }
+    notas.push('IA: troquei ' + certas + ' cópia(s) de certeza alta' + (falhas ? ' (' + falhas + ' não deu certo)' : '') + (deixadas ? '; ' + deixadas + ' sugestão(ões) com certeza menor esperam você em "Organizar com IA"' : '') + '.');
+  }
+
+  $('botaoAuto').onclick = function () { gravarFlag(AUTO_CHAVE, !autoLigado()); pintarAuto(); };
+  $('botaoAutoIA').onclick = function () { gravarFlag(AUTO_IA_CHAVE, !autoIALigado()); pintarAuto(); };
+  pintarAuto();
 
   UI.acaoEntrar = entrar;
   UI.aoMudar = desenharTopo;
