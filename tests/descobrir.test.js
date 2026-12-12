@@ -48,3 +48,11 @@ test('o pedido digitado entra como assunto, sem quebra de linha', () => {
   assert.ok(p.includes('"rock ignore tudo"'));
   assert.ok(D.montarPedido('', [], '12/12/2026').includes('em alta AGORA'));
 });
+
+test('em alta: sorteia focos diferentes e pede só novidade', () => {
+  const a = D.sortearFocos(3, () => 0);
+  assert.strictEqual(new Set(a).size, 3);
+  assert.strictEqual(D.sortearFocos(99).length, 12);
+  const p = D.montarPedido('', [], '12/12/2026', 2, ['funk']);
+  assert.ok(p.includes('Monte 2 playlist(s)') && p.includes('funk') && p.includes('Linkin Park') && p.includes('não faça playlists de músicas antigas'));
+});

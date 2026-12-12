@@ -2975,7 +2975,7 @@
     var c = $('botaoDesc');
     if (c) c.textContent = descAutoLigado() ? 'Em alta sozinho: ligado (clique para desligar)' : 'Em alta sozinho: desligado (clique para ligar)';
     var d = $('descDica');
-    if (d) d.textContent = descFila().length ? 'Pedidos esperando a próxima rodada: ' + descFila().length + '.' : 'A IA pesquisa o que está em alta e cria playlists sozinha, no máximo uma vez a cada 20 horas, quando você entra. Ela para sozinha quando o Drive estiver quase cheio.';
+    if (d) d.textContent = descFila().length ? 'Pedidos esperando a próxima rodada: ' + descFila().length + '.' : 'Ligado: a IA escolhe e cria playlists do que está em alta sozinha, no máximo 1 vez a cada 20 horas, quando você entra. "Pesquisar agora" faz uma na hora. Ela para quando o Drive estiver quase cheio.';
   }
 
   // Lê as músicas da pasta de downloads do ASC Downloader. Devolve '' se deu certo, ou o motivo.
@@ -3132,7 +3132,9 @@
   var DESC_ULTIMA = 'gm_desc_ultima';    // quando o "em alta" rodou pela última vez
   var DESC_AUTO_CHAVE = 'gm_desc_auto';  // padrão ligado
   var DESC_VALE = 20 * 3600 * 1000;
-  var DESC_MAX_EM_ALTA = 3;              // playlists por rodada no "em alta"
+  var DESC_MAX_EM_ALTA = 3;              // playlists por rodada no "em alta" sozinho
+  var DESC_MAX_AGORA = 1;                // playlists por clique em "Pesquisar agora"
+  var descForcar = false;                // true quando a pessoa clicou em "Pesquisar agora"
 
   function descAutoLigado() { return lerFlag(DESC_AUTO_CHAVE, true); }
   function descFila() { var f = iaLer(DESC_FILA); return Array.isArray(f) ? f : []; }
@@ -3160,7 +3162,9 @@
 
   async function descobrir(st, notas, passo) {
     var fila = descFila();
-    var emAlta = descAutoLigado() && Date.now() - (Number(iaLer(DESC_ULTIMA)) || 0) > DESC_VALE;
+    var agora = descForcar;
+    descForcar = false;
+    var emAlta = agora || (descAutoLigado() && Date.now() - (Number(iaLer(DESC_ULTIMA)) || 0) > DESC_VALE);
     if (!fila.length && !emAlta) return;
     if (!st || !st.loggedIn) {
       if (fila.length) notas.push('Para criar playlists com IA, abra o ASC Downloader e entre no Deezer. Seu pedido ficou guardado.');
@@ -3181,7 +3185,7 @@
       var listas;
       try {
         window.IA.semPesquisa = false;
-        listas = DESC.lerResposta(await window.IA.perguntar(chave, DESC.montarPedido(tema, nomesDasPastas(), new Date().toLocaleDateString('pt-BR')), null, true));
+        listas = DESC.lerResposta(await window.IA.perguntar(chave, DESC.montarPedido(tema, nomesDasPastas(), new Date().toLocaleDateString('pt-BR'), agora ? DESC_MAX_AGORA : DESC_MAX_EM_ALTA, DESC.sortearFocos(agora ? 2 : 4)), null, true));
       } catch (e) {
         parou = 'Descobrir músicas: ' + (/Gemini/.test(e.message) ? e.message : 'a resposta da IA veio num formato que eu não entendi. Tente de novo.');
         break;
@@ -3190,7 +3194,7 @@
       if (tema) iaGuardar(DESC_FILA, descFila().filter(function (t) { return t !== tema; }));
       else iaGuardar(DESC_ULTIMA, Date.now());
 
-      listas = listas.slice(0, tema ? 3 : DESC_MAX_EM_ALTA);
+      listas = listas.slice(0, tema ? 3 : (agora ? DESC_MAX_AGORA : DESC_MAX_EM_ALTA));
       for (var l = 0; l < listas.length && !parou; l++) {
         var lista = listas[l];
         if (existePasta(lista.nome)) { notas.push('"' + lista.nome + '" já existe, pulei.'); continue; }
@@ -3252,6 +3256,13 @@
     pintarAuto();
     if (!D.token) { aviso('Pedido guardado. Clique em "Entrar com o Google" e eu faço.'); return; }
     if (ocupadoAgora()) { aviso('Pedido guardado. Ele entra na próxima rodada (botão "Atualizar tudo").'); return; }
+    automatico();
+  };
+  $('botaoDescAgora').onclick = async function () {
+    if (!iaChave() && !(await descPedirChave())) return;
+    if (!D.token) { aviso('Clique em "Entrar com o Google" primeiro.'); return; }
+    if (ocupadoAgora()) { aviso('Espere terminar o que está em andamento e clique de novo.'); return; }
+    descForcar = true;
     automatico();
   };
   $('botaoDesc').onclick = function () { gravarFlag(DESC_AUTO_CHAVE, !descAutoLigado()); pintarAuto(); };
