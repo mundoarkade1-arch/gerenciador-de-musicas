@@ -45,7 +45,13 @@
       <div class="pc-linha">
         <button id="botaoAuto" class="btn-s peq" type="button"></button>
         <button id="botaoAutoIA" class="btn-s peq" type="button"></button>
+        <button id="botaoDesc" class="btn-s peq" type="button"></button>
       </div>
+      <form id="descForm" class="pc-linha">
+        <input id="descTexto" class="campo" type="text" maxlength="120" autocomplete="off" placeholder="Que playlist você quer? Ex.: melhores rocks de todos os tempos" aria-label="Pedir uma playlist para a IA">
+        <button id="descBotao" class="btn-p peq" type="submit">Criar com IA</button>
+      </form>
+      <p id="descDica" class="painel-dica"></p>
     </section>
 
     <!-- Resumo final de uma operação (fica até a próxima) -->
@@ -78,8 +84,9 @@
 <script src="ui.js?v=20261129a"></script>
 <script src="data/charts.js?v=20261118d"></script>
 <script src="youtube.js?v=20261118d"></script>
-<script src="ia.js?v=20261129c"></script>
+<script src="ia.js?v=20261212b"></script>
 <script src="pcapp.js?v=20261212a"></script>
-<script src="app.js?v=20261212a"></script>
+<script src="descobrir.js?v=20261212b"></script>
+<script src="app.js?v=20261212b"></script>
 </body>
 </html>

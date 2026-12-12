@@ -2972,6 +2972,10 @@
     var b = $('botaoAutoIA');
     if (a) a.textContent = autoLigado() ? 'Automático: ligado (clique para desligar)' : 'Automático: desligado (clique para ligar)';
     if (b) b.textContent = autoIALigado() ? 'IA sozinha: ligada (clique para desligar)' : 'IA sozinha: desligada (clique para ligar)';
+    var c = $('botaoDesc');
+    if (c) c.textContent = descAutoLigado() ? 'Em alta sozinho: ligado (clique para desligar)' : 'Em alta sozinho: desligado (clique para ligar)';
+    var d = $('descDica');
+    if (d) d.textContent = descFila().length ? 'Pedidos esperando a próxima rodada: ' + descFila().length + '.' : 'A IA pesquisa o que está em alta e cria playlists sozinha, no máximo uma vez a cada 20 horas, quando você entra. Ela para sozinha quando o Drive estiver quase cheio.';
   }
 
   // Lê as músicas da pasta de downloads do ASC Downloader. Devolve '' se deu certo, ou o motivo.
@@ -3041,6 +3045,12 @@
         if (semNumero) notas.push(semNumero + ' playlist(s) precisam de "Conferir de novo" no Deezer antes de baixar.');
       } else if (st && !st.loggedIn) {
         notas.push('Entre na sua conta do Deezer dentro do ASC Downloader para eu baixar o que falta.');
+      }
+
+      // 3b) Playlists novas com IA: pedidos da barra + "em alta" (uma vez a cada 20 horas).
+      try { await descobrir(st, notas, passo); } catch (e) {
+        if (!D.token) throw e;
+        notas.push('Descobrir músicas: ' + (e && e.message ? e.message : 'erro') + '.');
       }
 
       // 4) Subir ao Drive, limpar cópias idênticas e atualizar as playlists.
@@ -3116,6 +3126,135 @@
     if (certas) { await enviarParaDrive(); notas.push(D.msg); }
     notas.push('IA: troquei ' + certas + ' cópia(s) de certeza alta' + (falhas ? ' (' + falhas + ' não deu certo)' : '') + (deixadas ? '; ' + deixadas + ' sugestão(ões) com certeza menor esperam você em "Organizar com IA"' : '') + '.');
   }
+
+  // ---------- Descobrir músicas: a IA pesquisa, o site acha no Deezer, o app baixa, o site sobe ----------
+  var DESC_FILA = 'gm_desc_fila';        // pedidos digitados que ainda não viraram playlist
+  var DESC_ULTIMA = 'gm_desc_ultima';    // quando o "em alta" rodou pela última vez
+  var DESC_AUTO_CHAVE = 'gm_desc_auto';  // padrão ligado
+  var DESC_VALE = 20 * 3600 * 1000;
+  var DESC_MAX_EM_ALTA = 3;              // playlists por rodada no "em alta"
+
+  function descAutoLigado() { return lerFlag(DESC_AUTO_CHAVE, true); }
+  function descFila() { var f = iaLer(DESC_FILA); return Array.isArray(f) ? f : []; }
+  function gb(b) { return (b / 1073741824).toFixed(1); }
+  function nomesDasPastas() { return infoPastas().lista.map(function (x) { return x.mostrado; }); }
+  function existePasta(nome) {
+    var n = normNome(nome);
+    return infoPastas().lista.some(function (x) { return normNome(x.mostrado) === n || normNome(x.nome) === n; });
+  }
+
+  async function espacoLivre() {
+    var j = await api('https://www.googleapis.com/drive/v3/about?fields=storageQuota');
+    return DESC.livre(j.storageQuota);
+  }
+
+  // Id da música no Deezer (ou ''): primeiro busca exata por artista e título, depois busca solta.
+  async function dzAchar(f) {
+    var limpo = function (s) { return s.replace(/"/g, ' '); };
+    var r = await dzChamar('/search', 'q=' + encodeURIComponent('artist:"' + limpo(f.a) + '" track:"' + limpo(f.t) + '"') + '&limit=5');
+    var id = DESC.escolher(r.data, f.a, f.t, normNome, parecido);
+    if (id) return id;
+    r = await dzChamar('/search', 'q=' + encodeURIComponent(f.a + ' ' + f.t) + '&limit=5');
+    return DESC.escolher(r.data, f.a, f.t, normNome, parecido);
+  }
+
+  async function descobrir(st, notas, passo) {
+    var fila = descFila();
+    var emAlta = descAutoLigado() && Date.now() - (Number(iaLer(DESC_ULTIMA)) || 0) > DESC_VALE;
+    if (!fila.length && !emAlta) return;
+    if (!st || !st.loggedIn) {
+      if (fila.length) notas.push('Para criar playlists com IA, abra o ASC Downloader e entre no Deezer. Seu pedido ficou guardado.');
+      return;
+    }
+    var chave = iaChave();
+    if (!chave) { notas.push('Para criar playlists com IA, falta a chave da Gemini: escreva um pedido na barra "Criar com IA" que eu peço a chave.'); return; }
+
+    var temas = fila.slice();
+    if (emAlta) temas.push('');
+    var livreB = await espacoLivre();
+    var planejadas = 0, criadas = [], parou = '';
+    var cheio = function () { return 'O Drive está quase cheio (' + gb(livreB) + ' GB livres). Parei de criar playlists. Libere espaço ou passe para o outro Drive.'; };
+
+    for (var q = 0; q < temas.length && !parou; q++) {
+      var tema = temas[q];
+      passo(tema ? 'Pesquisando ideias para "' + tema + '"...' : 'Pesquisando o que está em alta...');
+      var listas;
+      try {
+        window.IA.semPesquisa = false;
+        listas = DESC.lerResposta(await window.IA.perguntar(chave, DESC.montarPedido(tema, nomesDasPastas(), new Date().toLocaleDateString('pt-BR')), null, true));
+      } catch (e) {
+        parou = 'Descobrir músicas: ' + (/Gemini/.test(e.message) ? e.message : 'a resposta da IA veio num formato que eu não entendi. Tente de novo.');
+        break;
+      }
+      if (window.IA.semPesquisa) notas.push('A sua chave da Gemini não aceitou a pesquisa na web, então a IA usou só o que já sabe (pode não estar em alta de verdade).');
+      if (tema) iaGuardar(DESC_FILA, descFila().filter(function (t) { return t !== tema; }));
+      else iaGuardar(DESC_ULTIMA, Date.now());
+
+      listas = listas.slice(0, tema ? 3 : DESC_MAX_EM_ALTA);
+      for (var l = 0; l < listas.length && !parou; l++) {
+        var lista = listas[l];
+        if (existePasta(lista.nome)) { notas.push('"' + lista.nome + '" já existe, pulei.'); continue; }
+        if (!DESC.cabe(livreB, planejadas + DESC.MIN)) { parou = cheio(); break; }
+        var ids = [], seguidos = 0;
+        for (var f = 0; f < lista.faixas.length && ids.length < DESC.MAX; f++) {
+          if (f % 10 === 0) passo('Achando no Deezer: "' + lista.nome + '" (' + ids.length + ' músicas até agora)');
+          try {
+            var id = await dzAchar(lista.faixas[f]);
+            seguidos = 0;
+            if (id && ids.indexOf(id) < 0) ids.push(id);
+          } catch (e2) {
+            if (++seguidos >= 3) { parou = 'Parei de procurar no Deezer: ' + e2.message; break; }
+          }
+        }
+        if (parou) break;
+        if (ids.length < DESC.MIN) { notas.push('"' + lista.nome + '": só achei ' + ids.length + ' músicas no Deezer (o mínimo é ' + DESC.MIN + '), então não criei.'); continue; }
+        if (!DESC.cabe(livreB, planejadas + ids.length)) { parou = cheio(); break; }
+        var rb = await baixarFaltas({ nome: lista.nome, mostrado: lista.nome }, ids.map(function (i) { return { id: i }; }), function (t) { D.msg = t; desenhar(); });
+        if (!rb.ok) { parou = rb.motivo; break; }
+        planejadas += ids.length;
+        criadas.push(lista.nome + ' (' + ids.length + ')');
+      }
+    }
+    if (criadas.length) {
+      notas.push('Criei ' + criadas.length + ' playlist(s) nova(s): ' + criadas.join(', ') + '.');
+      passo('Lendo de novo a pasta do PC...');
+      var m3 = await lerPastaDoApp();
+      if (m3) notas.push(m3);
+    }
+    if (parou) notas.push(parou);
+    if (isFinite(livreB)) notas.push('Espaço livre no Drive antes de subir: ' + gb(livreB) + ' GB.');
+  }
+
+  // Chave da Gemini para quem ainda não colou. Devolve a chave ou ''.
+  async function descPedirChave() {
+    var corpo = el('div');
+    corpo.appendChild(el('p', 'Para a IA pesquisar e montar playlists, cole a chave da Gemini (criada no Google AI Studio). Ela fica guardada só neste navegador. A Gemini recebe só o seu pedido e os nomes das suas playlists, nunca as músicas.', 'nota'));
+    var campo = el('input', null, 'ia-chave');
+    campo.type = 'password';
+    campo.autocomplete = 'off';
+    corpo.appendChild(campo);
+    var r = await UI.janela({ titulo: 'Chave da Gemini', corpo: corpo, botoes: [{ rotulo: 'Cancelar', valor: '' }, { rotulo: 'Guardar', principal: true, valor: 'ok' }], esc: '' });
+    var chave = campo.value.trim();
+    if (r !== 'ok' || !chave) return '';
+    try { localStorage.setItem(IA_CHAVE, chave); } catch (e) { /* vale só desta vez */ }
+    return chave;
+  }
+
+  $('descForm').onsubmit = async function (ev) {
+    ev.preventDefault();
+    var tema = DESC.limparTema($('descTexto').value);
+    if (!tema) return;
+    if (!iaChave() && !(await descPedirChave())) return;
+    var fila = descFila();
+    if (fila.indexOf(tema) < 0) fila.push(tema);
+    iaGuardar(DESC_FILA, fila.slice(-20));
+    $('descTexto').value = '';
+    pintarAuto();
+    if (!D.token) { aviso('Pedido guardado. Clique em "Entrar com o Google" e eu faço.'); return; }
+    if (ocupadoAgora()) { aviso('Pedido guardado. Ele entra na próxima rodada (botão "Atualizar tudo").'); return; }
+    automatico();
+  };
+  $('botaoDesc').onclick = function () { gravarFlag(DESC_AUTO_CHAVE, !descAutoLigado()); pintarAuto(); };
 
   $('botaoAuto').onclick = function () { gravarFlag(AUTO_CHAVE, !autoLigado()); pintarAuto(); };
   $('botaoAutoIA').onclick = function () { gravarFlag(AUTO_IA_CHAVE, !autoIALigado()); pintarAuto(); };

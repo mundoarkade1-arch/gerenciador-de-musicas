@@ -87,14 +87,20 @@
   }
 
   // Um pedido à Gemini. A chave vai no cabeçalho, nunca no endereço.
-  async function perguntar(chave, texto, buscar) {
+  // pesquisar = true usa a pesquisa do Google (não combina com resposta em JSON forçado). Se o modelo ou a chave
+  // não aceitar, tenta de novo sem pesquisar e deixa window.IA.semPesquisa = true.
+  async function perguntar(chave, texto, buscar, pesquisar) {
     for (var i = 0; i < MODELOS.length; i++) {
+      var corpo = { contents: [{ parts: [{ text: texto }] }], generationConfig: { temperature: pesquisar ? 0.7 : 0.1 } };
+      if (pesquisar) corpo.tools = [{ google_search: {} }];
+      else corpo.generationConfig.responseMimeType = 'application/json';
       var r = await (buscar || fetch)(BASE + MODELOS[i] + ':generateContent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': chave },
-        body: JSON.stringify({ contents: [{ parts: [{ text: texto }] }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json' } })
+        body: JSON.stringify(corpo)
       });
       if (r.status === 404 && i + 1 < MODELOS.length) continue;
+      if (pesquisar && (r.status === 400 || r.status === 403)) { window.IA.semPesquisa = true; return perguntar(chave, texto, buscar, false); }
       if (!r.ok) throw new Error(mensagemErro(r.status));
       var j = await r.json();
       var partes = (((j.candidates || [])[0] || {}).content || {}).parts || [];
