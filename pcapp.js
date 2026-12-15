@@ -75,7 +75,27 @@
     return { handle: arvore(j.folders, NOME, buscar), total: total, truncado: !!j.truncated };
   }
 
-  var api = { NOME: NOME, status: status, pasta: lerPasta, arvore: arvore, tipoDe: tipoDe };
+  // O nome que a pasta de uma playlist ganha no PC (o app troca os símbolos que o Windows não aceita).
+  function nomeNoPc(n) {
+    return String(n).replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '').trim().slice(0, 100).replace(/[. ]+$/, '');
+  }
+
+  // "Musicas do Toxic Player/Rock/a.mp3" (PC) -> "Rock/a.mp3" ou "Sunnify/Rock/a.mp3": a MESMA pasta da playlist no Drive.
+  // destinos = pastas que já existem no Drive. Música solta na pasta principal fica como está.
+  function destino(c, destinos) {
+    if (c.indexOf(NOME + '/') !== 0) return c;
+    var resto = c.slice(NOME.length + 1);
+    var i = resto.lastIndexOf('/');
+    if (i < 0) return c;
+    var sub = resto.slice(0, i);
+    // Pasta normal ganha de pasta de cantor, que ganha das que a versão antiga criou dentro de NOME.
+    function peso(p) { return p.indexOf(NOME + '/') === 0 ? 2 : (/(^|\/)artistas\//i.test(p) ? 1 : 0); }
+    var achadas = (destinos || []).filter(function (p) { return nomeNoPc(p.slice(p.lastIndexOf('/') + 1)) === sub; });
+    achadas.sort(function (a, b) { return peso(a) - peso(b) || (a < b ? -1 : 1); });
+    return (achadas[0] || sub) + resto.slice(i);
+  }
+
+  var api = { nomeNoPc: nomeNoPc, destino: destino, NOME: NOME, status: status, pasta: lerPasta, arvore: arvore, tipoDe: tipoDe };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else window.PCAPP = api;
 })();

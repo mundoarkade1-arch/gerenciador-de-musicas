@@ -707,7 +707,12 @@
         add(itemDoDrive(d));
       });
     }
-    estado.arquivos.forEach(add);
+    var destinos = (D.itens || []).filter(function (d) { return d.site; }).map(function (d) { return relDoDrive(d.p); });
+    estado.arquivos.forEach(function (m) {
+      if (!m.orig) m.orig = m.c;
+      m.c = PCAPP.destino(m.orig, destinos);
+      add(m);
+    });
     if (D.itens) {
       (D.anterior || []).concat(estado.fantasmas).forEach(function (a) {
         var o = chaveOrdem(a.k);
@@ -1098,7 +1103,9 @@
 
   // Playlists que entram na conferência: pastas de playlist (não as de cantor), que não estão escondidas nem marcadas "não procurar".
   function candidatasDz() {
-    return infoPastas().lista.filter(function (x) { return !x.oculta && !x.cantor && !(dz.cfg[x.p] && dz.cfg[x.p].nao); });
+    var lista = infoPastas().lista;
+    function sobra(x) { return x.p.indexOf(PCAPP.NOME + '/') === 0 && lista.some(function (y) { return y !== x && y.p.indexOf(PCAPP.NOME + '/') !== 0 && PCAPP.nomeNoPc(y.nome) === x.nome; }); }
+    return lista.filter(function (x) { return !x.oculta && !x.cantor && !sobra(x) && !(dz.cfg[x.p] && dz.cfg[x.p].nao); });
   }
 
   // Confere um grupo de playlists, uma de cada vez, com pausas. Guarda o resultado a cada playlist.
@@ -2819,6 +2826,7 @@
   // ---------- ASC Downloader: baixar o que falta e subir para o Drive ----------
   // O app roda no computador (porta 6595). Só este site tem licença do app para falar com ele.
   var APP_DL = 'http://localhost:6595/api/external/';
+  var APP_DL_MAX = 200;
 
   async function appDl(rota, corpo) {
     var r = await fetch(APP_DL + rota, corpo ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) } : {});
@@ -2840,7 +2848,7 @@
     }
     if (st.pending) return { ok: false, motivo: 'O ASC Downloader continuou ocupado por 30 minutos. Tente de novo mais tarde.' };
     var falhasAntes = st.failed;
-    var r = await appDl('addToQueue', { urls: faltas.map(function (m) { return 'https://www.deezer.com/track/' + m.id; }), folder: x.nome });
+    var r = await appDl('addToQueue', { urls: faltas.slice(0, APP_DL_MAX).map(function (m) { return 'https://www.deezer.com/track/' + m.id; }), folder: x.nome });
     if (!r.result) return { ok: false, motivo: r.errid === 'NotLoggedIn' ? 'Entre na sua conta do Deezer dentro do ASC Downloader e tente de novo.' : 'O ASC Downloader não aceitou o pedido (' + (r.errid || 'erro') + ').' };
     for (var i = 0; i < 1200; i++) { // até 1 hora
       await new Promise(function (ok) { setTimeout(ok, 3000); });
@@ -2857,14 +2865,14 @@
     function dizer(t) { aviso0.textContent = t; }
     if (ocupadoAgora()) return;
     if (!D.token) { dizer('Clique em "Entrar com o Google" primeiro.'); return; }
-    if (!estado.pastaHandle) { dizer('Antes, escolha a pasta de downloads do ASC Downloader (botão "Escolher pasta do PC" na tela principal).'); return; }
     if (faltas.some(function (m) { return !m.id; })) { dizer('Falta o número das músicas no Deezer. Clique em "Conferir de novo" e tente outra vez.'); return; }
     botao.disabled = true;
     try {
       var r = await baixarFaltas(x, faltas, dizer);
       if (!r.ok) { dizer(r.motivo); return; }
       dizer('Download pronto' + (r.falhou > 0 ? ' (' + r.falhou + ' com erro, veja no app)' : '') + '. Subindo para o Drive...');
-      await lerPasta(estado.pastaHandle);
+      var erroPasta = await lerPastaDoApp();
+      if (erroPasta) { dizer(erroPasta); return; }
       await atualizarTudo();
       dizer('Pronto. ' + D.msg);
     } catch (e) {
@@ -3018,6 +3026,8 @@
         return Date.now() - r.q > AUTO_VALE_CONFERENCIA || (Array.isArray(r.fx) && r.fx.some(function (t) { return !t[3]; }));
       }).map(function (x) { return x.p; });
       if (velhas.length) await dzConferir(velhas);
+      var esperando = candidatasDz().filter(function (x) { var r = dz.res[x.p]; return r && (r.est === 'varias' || r.est === 'naoachei'); }).map(function (x) { return x.mostrado; });
+      if (esperando.length) notas.push(esperando.length + ' playlist(s) esperam você escolher a certa do Deezer (botão "Escolher" ou "Colar link"): ' + esperando.slice(0, 5).join(', ') + (esperando.length > 5 ? '…' : '') + '.');
 
       // 3) Baixar o que falta (só com o app aberto e logado no Deezer).
       if (st && st.loggedIn) {
@@ -3026,7 +3036,7 @@
         lista = lista.filter(function (q) { return q.f.every(function (m) { return m.id; }); });
         var restante = AUTO_MAX_BAIXAR, baixadas = 0, falhou = 0, parou = '';
         for (var i = 0; i < lista.length && restante > 0 && !parou; i++) {
-          var parte = lista[i].f.slice(0, restante);
+          var parte = lista[i].f.slice(0, Math.min(restante, APP_DL_MAX));
           var rb = await baixarFaltas(lista[i].x, parte, function (t) { D.msg = t; desenhar(); });
           if (!rb.ok) { parou = rb.motivo; break; }
           baixadas += parte.length;
