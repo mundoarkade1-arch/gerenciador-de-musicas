@@ -1020,6 +1020,19 @@
     return { fx: out, total: total };
   }
 
+  // Várias parecidas: vale a que tem pelo menos metade das músicas da sua pasta. Menos que isso, não chuta.
+  async function dzMelhor(x, cand) {
+    if (x.ms.length < 5) return null;
+    var melhor = null, nota = 0;
+    for (var i = 0; i < cand.length; i++) {
+      var f;
+      try { f = await dzFaixas(cand[i].id); } catch (e) { if (e.limite || e.rede) throw e; continue; }
+      var tem = f.fx.filter(function (t) { return dzTem(x.ms, t); }).length / x.ms.length;
+      if (tem >= 0.5 && tem > nota) { melhor = cand[i]; nota = tem; }
+    }
+    return melhor;
+  }
+
   // Confere uma playlist: acha no Deezer (ou usa o link/escolha guardados) e guarda as músicas de lá.
   async function dzUma(x) {
     var cfg = dz.cfg[x.p] || {};
@@ -1029,7 +1042,12 @@
       var busca = await dzChamar('/search/playlist', 'q=' + encodeURIComponent(x.nome) + '&limit=25');
       var esc = dzEscolher(x.nome, busca.data, x.ms.length);
       if (esc.auto) { id = esc.auto.id; r.nome = esc.auto.nome; r.dono = esc.auto.dono; r.n = esc.auto.n; }
-      else if (esc.cand) { r.est = 'varias'; r.cand = esc.cand; dz.res[x.p] = r; return; }
+      else if (esc.cand) {
+        var melhor = await dzMelhor(x, esc.cand);
+        if (!melhor) { r.est = 'varias'; r.cand = esc.cand; r.tentou = 1; dz.res[x.p] = r; return; }
+        id = melhor.id; r.nome = melhor.nome; r.dono = melhor.dono; r.n = melhor.n;
+        dz.cfg[x.p] = { id: id };
+      }
       else { r.est = 'naoachei'; dz.res[x.p] = r; return; }
     }
     try {
@@ -1600,39 +1618,58 @@
     return promessaGoogle;
   }
 
-  async function entrar() {
-    try {
-      await carregarGoogle();
-      var cliente = window.google.accounts.oauth2.initTokenClient({
+  // Pede a licença do Google. Depois da primeira vez não pergunta nada, desde que o navegador deixe abrir a janelinha.
+  var JA_ENTROU = 'gm_ja_entrou';
+  var EMAIL = 'gm_email';
+  async function pedirToken() {
+    await carregarGoogle();
+    return new Promise(function (ok, erro) {
+      var cfg = {
         client_id: CLIENT_ID,
         scope: ESCOPOS,
         include_granted_scopes: false,
         callback: function (r) {
-          if (r && r.access_token) {
-            D.token = r.access_token;
-            setTimeout(function () { if (autoLigado()) automatico(); else lerDrive(); }, 0);
-          } else {
-            D.msg = 'O login não deu certo' + (r && r.error ? ' (' + r.error + ')' : '') + '. Tente de novo.';
-          }
-          desenhar();
+          if (r && r.access_token) { gravarFlag(JA_ENTROU, true); ok(r.access_token); }
+          else erro(new Error('O login não deu certo' + (r && r.error ? ' (' + r.error + ')' : '') + '. Tente de novo.'));
         },
         error_callback: function (e) {
-          D.msg = 'O login foi cancelado ou bloqueado' + (e && e.type ? ' (' + e.type + ')' : '') + '. Tente de novo.';
-          desenhar();
+          erro(new Error(e && e.type === 'popup_failed_to_open'
+            ? 'O Google não abriu sozinho porque o navegador bloqueou a janelinha. Libere os pop-ups deste site (só uma vez) ou clique em "Entrar com o Google".'
+            : 'O login foi cancelado ou bloqueado' + (e && e.type ? ' (' + e.type + ')' : '') + '. Tente de novo.'));
         }
-      });
-      cliente.requestAccessToken({ prompt: '' });
+      };
+      try { var email = localStorage.getItem(EMAIL); if (email) cfg.login_hint = email; } catch (e) { /* sem problema */ }
+      window.google.accounts.oauth2.initTokenClient(cfg).requestAccessToken({ prompt: '' });
+    });
+  }
+
+  async function lembrarConta() {
+    try { var j = await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)'); localStorage.setItem(EMAIL, j.user.emailAddress); } catch (e) { /* só ajuda a não perguntar a conta */ }
+  }
+
+  async function entrar() {
+    try {
+      D.token = await pedirToken();
+      desenhar();
+      await lembrarConta();
+      if (autoLigado()) await automatico(); else await lerDrive();
     } catch (e) {
       D.msg = e.message;
       desenhar();
     }
   }
 
-  async function api(url, opcoes) {
+  async function api(url, opcoes, renovado) {
     opcoes = opcoes || {};
-    opcoes.headers = Object.assign({ Authorization: 'Bearer ' + D.token }, opcoes.headers || {});
+    opcoes.headers = Object.assign({}, opcoes.headers, { Authorization: 'Bearer ' + D.token });
     var r = await fetch(url, opcoes);
-    if (r.status === 401) { D.token = null; throw new Error('O login do Google venceu (ele dura cerca de 1 hora). Clique em "Entrar com Google" de novo e depois em "Atualizar tudo": continua de onde parou.'); }
+    if (r.status === 401) { // o login dura cerca de 1 hora: tenta renovar sozinho uma vez
+      if (!renovado) {
+        try { D.token = await pedirToken(); return api(url, opcoes, true); } catch (e) { /* cai no aviso abaixo */ }
+      }
+      D.token = null;
+      throw new Error('O login do Google venceu (ele dura cerca de 1 hora). Clique em "Entrar com Google" de novo e depois em "Atualizar tudo": continua de onde parou.');
+    }
     if (!r.ok) { var ee = new Error('O Google respondeu com erro ' + r.status + '.'); ee.status = r.status; throw ee; }
     return r.json();
   }
@@ -2259,7 +2296,10 @@
         partes.push(D.msg);
         if (!okSubir) return;
       }
-      if (planoLixeira().length) {
+      var repetidas = planoLixeira().reduce(function (n, g) { return n + g.lixo.length; }, 0);
+      if (repetidas && AUTO.rodando) {
+        partes.push(repetidas + ' cópia(s) repetida(s) continuam no Drive (limpe quando quiser em Ferramentas extras).');
+      } else if (repetidas) {
         var okLixo = await mandarParaLixeira(true);
         partes.push(D.msg);
         if (okLixo === false) return;
@@ -3022,7 +3062,8 @@
       var velhas = candidatasDz().filter(function (x) {
         var r = dz.res[x.p];
         if (!r || r.est === 'erro') return true;
-        if (r.est !== 'ok') return false; // "não achei" e "escolha uma" esperam você
+        if (r.est === 'varias') return !r.tentou;
+        if (r.est !== 'ok') return false; // "não achei" espera o link
         return Date.now() - r.q > AUTO_VALE_CONFERENCIA || (Array.isArray(r.fx) && r.fx.some(function (t) { return !t[3]; }));
       }).map(function (x) { return x.p; });
       if (velhas.length) await dzConferir(velhas);
@@ -3297,4 +3338,9 @@
   dzCarregar();
   lerHash();
   iniciar();
+  function sozinho() {
+    if (lerFlag(JA_ENTROU, false) && autoLigado() && !ocupadoAgora() && !document.querySelector('.modal-fundo')) entrar();
+  }
+  sozinho();
+  setInterval(sozinho, 3 * 3600 * 1000);
 })();

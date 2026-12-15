@@ -4,6 +4,8 @@
 
 Abra o site no **Google Chrome** ou no **Microsoft Edge**, no computador.
 
+Com o **Automático** ligado, depois do primeiro login o site faz tudo sozinho ao abrir e a cada 3 horas (libere os pop-ups do site uma vez). O ASC Downloader precisa estar aberto. No automático, nada vai para a lixeira sem você pedir.
+
 1. **Entrar com o Google.** Clique no botão azul grande. O site lê o seu Drive sozinho e mostra as suas playlists (cada pasta dentro de "Músicas do Site" vira uma playlist). Ele nunca vê a sua senha.
 2. **Ver o que mudou.** Em cada playlist aparece o que é novo desde a última atualização (+8 novas) e a coluna **Deezer**.
 3. **Conferir com o Deezer.** Clique em **Conferir com o Deezer**. O site procura cada playlist pelo nome e avisa quais têm música faltando. Clique em **Ver lista** e depois em **Copiar lista** para baixar só essas músicas e colocar na pasta.
